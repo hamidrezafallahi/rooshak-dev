@@ -11,7 +11,7 @@ export default {
 	theme: {
 		extend: {
 			borderColor: {
-				border: "hsl(210, 16%, 82%)", // رنگ دلخواهت
+				border: 'var(--store-border)',
 			},
 			screens: {
 				xs: '431px',
@@ -27,14 +27,15 @@ export default {
 				md: '16px'
 			},
 			fontFamily: {
+				body: ['var(--font-body)'],
 				iranSansLight: ['IRANSans-Light', 'sans-serif'],
 				// Heading font chosen in admin → تم سایت; text with it follows the heading size and weight.
 				display: ['var(--font-display)'],
 			},
 			colors: {
 				primary: 'var(--primary-color)',
-				foreground: 'hsl(var(--primary-color))',
-				background: 'hsl(var(--secondary-color))',
+				foreground: 'var(--store-text)',
+				background: 'var(--store-surface-solid)',
 				secondary: 'var(--secondary-color)',
 				highlight: 'var(--highlight-color)',
 				neutral: 'var(--neutral-color)',

@@ -304,9 +304,9 @@ html {
   }
 
   .admin-nav-item-active {
+    @apply font-semibold;
     background: var(--admin-active);
     color: var(--primary-color);
-    font-weight: 600;
     box-shadow: inset 3px 0 0 var(--primary-color);
   }
 
@@ -338,12 +338,12 @@ html {
   }
 
   .admin-btn-primary:hover {
-    filter: brightness(1.05);
+    @apply brightness-105;
     background: var(--primary-color);
   }
 
   .admin-btn-ghost {
-    background: transparent;
+    @apply bg-transparent;
   }
 
   .admin-icon-btn {
@@ -438,11 +438,9 @@ html {
   }
 
   .admin-pagination {
-    @apply flex flex-wrap justify-center sm:justify-start items-center gap-2 w-full sm:w-fit;
+    @apply flex flex-wrap justify-center sm:justify-start items-center gap-2 w-full sm:w-fit rounded-xl px-3 py-2 border;
     background: var(--admin-surface-elevated);
-    border: 1px solid var(--admin-border);
-    border-radius: 0.75rem;
-    padding: 0.5rem 0.75rem;
+    border-color: var(--admin-border);
   }
 
   .admin-form-actions {
@@ -599,33 +597,6 @@ html {
     border-color: var(--store-border-strong);
   }
 
-  /* Buttons - Swarovski style: rectangular, thin outline, black fill for primary */
-  .store-btn {
-    @apply inline-flex items-center justify-center gap-2 px-6 py-3 text-sm font-medium transition-colors duration-200;
-    border: 1px solid var(--store-border-strong);
-    background: transparent;
-    color: var(--store-text);
-    border-radius: 0;
-  }
-
-  .store-btn:hover {
-    background: var(--store-text);
-    color: var(--store-surface-solid);
-  }
-
-  .store-btn-primary {
-    background: var(--primary-color);
-    border-color: var(--primary-color);
-    color: var(--store-surface-solid);
-  }
-
-  .store-btn-primary:hover {
-    background: transparent;
-    color: var(--store-text);
-  }
-
-  /* Buttons that sit on top of photos / video (hero, banners) */
-
   .store-empty {
     @apply flex flex-col justify-center items-center gap-2 px-6 py-16 text-center store-panel;
   }
@@ -718,10 +689,7 @@ html {
   }
 
   .exhibit-sheet {
-    margin: 0 auto;
-    width: 100%;
-    max-width: 1200px;
-    background: #000;
+    @apply mx-auto w-full max-w-[1200px] bg-black;
   }
 
   /* Exhibition pages keep their original look: the share buttons below use the
@@ -753,49 +721,36 @@ html {
   }
 
   .exhibit-photo {
-    position: relative;
-    margin: 0;
-    width: 100%;
-    overflow: hidden;
-    background: #111;
+    @apply relative m-0 w-full overflow-hidden bg-[#111];
   }
 
   .exhibit-photo-img,
   .exhibit-index-cover {
-    display: block;
-    width: 100%;
-    height: 100%;
-    object-fit: contain;
-    opacity: 0;
+    @apply block w-full h-full object-contain opacity-0;
     transition: opacity 0.35s ease;
   }
 
   .exhibit-photo-img.is-loaded,
   .exhibit-index-cover.is-loaded {
-    opacity: 1;
+    @apply opacity-100;
   }
 
   .exhibit-photo-skeleton {
-    position: absolute;
-    inset: 0;
-    display: grid;
-    place-items: center;
+    @apply absolute inset-0 grid place-items-center;
     background: linear-gradient(
       110deg,
       #141414 0%,
       #1f1f1f 40%,
       #141414 80%
     );
-    background-size: 200% 100%;
+    @apply bg-[length:200%_100%];
     animation: exhibit-shimmer 1.4s ease-in-out infinite;
   }
 
   .exhibit-photo-spinner {
-    width: 2rem;
-    height: 2rem;
+    @apply w-8 h-8 rounded-full;
     border: 2px solid color-mix(in srgb, #c9a84c 35%, transparent);
     border-top-color: #c9a84c;
-    border-radius: 50%;
     animation: exhibit-spin 0.8s linear infinite;
   }
 
@@ -815,51 +770,34 @@ html {
   }
 
   .exhibit-index {
-    margin: 0 auto;
-    width: 100%;
-    max-width: 1320px;
-    padding: 1.25rem 1rem 2rem;
+    @apply mx-auto w-full max-w-[1320px] pt-5 px-4 pb-8;
   }
 
   .exhibit-index-all {
-    margin: 0 0 1rem;
-    text-align: center;
+    @apply mt-0 mx-0 mb-4 text-center;
   }
 
   .exhibit-index-all-link {
-    display: inline-block;
+    @apply inline-block rounded-lg font-semibold no-underline;
     padding: 0.65rem 1.1rem;
-    border-radius: 0.5rem;
     background: color-mix(in srgb, #c9a84c 18%, #1a1a1a);
     border: 1px solid color-mix(in srgb, #c9a84c 45%, transparent);
     color: #f5f0e6;
-    font-weight: 600;
-    text-decoration: none;
   }
 
   .exhibit-index-list {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: flex;
-    flex-wrap: wrap;
-    gap: 1rem;
+    @apply list-none m-0 p-0 flex flex-wrap gap-4;
   }
 
   .exhibit-index-list > li {
     flex: 0 0 calc((100% - 3rem) / 4);
-    min-width: 0;
+    @apply min-w-0;
   }
 
   .exhibit-index-card {
-    display: flex;
-    flex-direction: column;
-    aspect-ratio: 3 / 4;
-    overflow: hidden;
+    @apply flex flex-col aspect-[3/4] overflow-hidden rounded-lg no-underline;
     border: 1px solid #363636;
-    border-radius: 0.5rem;
     background: #171717;
-    text-decoration: none;
     color: inherit;
     transition:
       border-color 180ms ease,
@@ -879,23 +817,16 @@ html {
   }
 
   .exhibit-index-media {
-    position: relative;
-    display: block;
-    width: 100%;
-    flex: 1;
-    min-height: 0;
-    overflow: hidden;
+    @apply relative block w-full flex-1 min-h-0 overflow-hidden;
     background: #202020;
   }
 
   .exhibit-index-name {
-    display: block;
+    @apply block font-semibold text-center;
     padding: 0.9rem 0.75rem;
     border-top: 1px solid #363636;
     color: #f5f0e6;
     font-size: 1rem;
-    font-weight: 600;
-    text-align: center;
   }
 }
 
@@ -947,8 +878,7 @@ html {
 .brand-logo[data-on-dark="true"] {
   mix-blend-mode: normal;
   background: rgba(255, 255, 255, 0.92);
-  border-radius: 0.5rem;
-  padding: 0.125rem 0.5rem;
+  @apply rounded-lg py-0.5 px-2;
 }
 
 /* ─── Admin dialog (Excel import) ───────────────────────────────────
@@ -956,29 +886,19 @@ html {
    Tablet / desktop (>= 640px): centred modal. Open/close is driven by
    data-state="open|closed" on the overlay (300ms, matching the drawer). */
 .admin-dialog-overlay {
-  position: fixed;
-  inset: 0;
+  @apply fixed inset-0 flex items-end justify-center;
   z-index: 1000;
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
   background: rgba(15, 23, 42, 0.55);
   backdrop-filter: blur(4px);
   transition: opacity 0.3s ease-out;
 }
 
 .admin-dialog-overlay[data-state="closed"] {
-  opacity: 0;
-  pointer-events: none;
+  @apply opacity-0 pointer-events-none;
 }
 
 .admin-dialog {
-  display: flex;
-  flex-direction: column;
-  width: 100%;
-  max-height: 92dvh;
-  overflow: auto;
-  overscroll-behavior: contain;
+  @apply flex flex-col w-full max-h-[92dvh] overflow-auto overscroll-contain;
   background: var(--admin-surface-elevated);
   color: var(--admin-text);
   border: 1px solid var(--admin-border);
@@ -993,60 +913,46 @@ html {
 }
 
 .admin-dialog-handle {
-  display: block;
-  flex-shrink: 0;
-  width: 2.75rem;
-  height: 0.3125rem;
-  margin: 0.625rem auto 0;
-  border-radius: 9999px;
+  @apply block shrink-0 w-11 h-[0.3125rem] mt-2.5 mx-auto mb-0 rounded-full;
   background: color-mix(in srgb, var(--admin-text-muted) 40%, transparent);
 }
 
 .admin-dialog-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 0.75rem;
+  @apply flex justify-between items-start gap-3;
   padding: 0.75rem 1rem 0.875rem;
   border-bottom: 1px solid var(--admin-border);
 }
 
 .admin-dialog-footer {
-  position: sticky;
-  bottom: 0;
-  display: flex;
-  gap: 0.5rem;
+  @apply sticky bottom-0 flex gap-2;
   padding: 0.75rem 1rem calc(0.75rem + env(safe-area-inset-bottom));
   border-top: 1px solid var(--admin-border);
   background: var(--admin-surface-elevated);
 }
 
 .admin-dialog-footer .admin-btn {
-  flex: 1;
-  min-height: 2.75rem;
+  @apply flex-1 min-h-11;
 }
 
 @media (min-width: 640px) {
   .admin-dialog-overlay {
-    align-items: center;
-    padding: 1.5rem;
+    @apply items-center p-6;
   }
 
   .admin-dialog {
-    max-width: 44rem;
+    @apply max-w-[44rem] rounded-2xl;
     max-height: calc(100dvh - 3rem);
     border-bottom: 1px solid var(--admin-border);
-    border-radius: 1rem;
     box-shadow: 0 24px 64px rgba(0, 0, 0, 0.28);
   }
 
   .admin-dialog-overlay[data-state="closed"] .admin-dialog {
-    opacity: 0;
+    @apply opacity-0;
     transform: translateY(8px) scale(0.97);
   }
 
   .admin-dialog-handle {
-    display: none;
+    @apply hidden;
   }
 
   .admin-dialog-header {
@@ -1054,28 +960,19 @@ html {
   }
 
   .admin-dialog-footer {
-    justify-content: flex-end;
-    padding: 0.875rem 1.25rem;
+    @apply justify-end py-3.5 px-5;
   }
 
   .admin-dialog-footer .admin-btn {
-    flex: 0 0 auto;
-    min-height: 0;
+    @apply flex-none min-h-0;
   }
 }
 
 .admin-dropzone {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 0.625rem;
-  width: 100%;
-  padding: 1.5rem 1rem;
+  @apply flex flex-col items-center justify-center gap-2.5 w-full py-6 px-4 text-center;
   border: 2px dashed var(--admin-border);
   border-radius: 0.875rem;
   color: var(--admin-text);
-  text-align: center;
   background: color-mix(in srgb, var(--primary-color) 3%, transparent);
   transition: border-color 0.15s, background 0.15s;
 }
@@ -1087,10 +984,7 @@ html {
 }
 
 .admin-alert {
-  padding: 0.625rem 0.875rem;
-  border-radius: 0.75rem;
-  font-size: 0.875rem;
-  font-weight: 500;
+  @apply py-2.5 px-3.5 rounded-xl text-sm font-medium;
 }
 
 .admin-alert-success {
@@ -1108,42 +1002,32 @@ html {
 
 /* Spinner + progress */
 .admin-spinner {
-  display: inline-block;
-  width: 1rem;
-  height: 1rem;
+  @apply inline-block w-4 h-4 rounded-full;
   border: 2px solid currentColor;
   border-top-color: transparent;
-  border-radius: 9999px;
   animation: admin-spin 0.7s linear infinite;
 }
 
 .admin-spinner-lg {
-  width: 3rem;
-  height: 3rem;
-  border-width: 4px;
+  @apply w-12 h-12 border-4;
   color: var(--primary-color);
   border-color: color-mix(in srgb, var(--primary-color) 18%, transparent);
   border-top-color: var(--primary-color);
 }
 
 .admin-progress {
-  position: relative;
-  height: 0.5rem;
-  overflow: hidden;
-  border-radius: 9999px;
+  @apply relative h-2 overflow-hidden rounded-full;
   background: color-mix(in srgb, var(--primary-color) 14%, transparent);
 }
 
 .admin-progress-bar {
-  height: 100%;
-  border-radius: inherit;
+  @apply h-full rounded-[inherit];
   background: var(--primary-color);
   transition: width 0.2s ease-out;
 }
 
 .admin-progress-indeterminate {
-  position: absolute;
-  width: 40%;
+  @apply absolute w-2/5;
   animation: admin-indeterminate 1.2s ease-in-out infinite;
 }
 
@@ -1188,10 +1072,8 @@ html {
 
   /* ---- 1) the three buttons (one height, one padding, square corners) ---- */
   .store-btn {
-    @apply inline-flex justify-center items-center gap-2 px-8 py-0 h-12 font-medium text-sm whitespace-nowrap transition-colors duration-200;
-    border: 1px solid var(--brand-main);
-    border-radius: 0;
-    background: transparent;
+    @apply inline-flex justify-center items-center gap-2 px-8 py-0 h-12 font-medium text-sm whitespace-nowrap transition-colors duration-200 border rounded-none bg-transparent;
+    border-color: var(--brand-main);
     color: var(--store-text);
   }
   .store-btn:hover { background: var(--brand-main); color: var(--brand-main-contrast); }
@@ -1202,11 +1084,8 @@ html {
   }
   .store-btn-primary:hover { background: transparent; color: var(--store-text); }
   .store-btn-text {
-    @apply inline-flex items-center gap-2 px-0 pb-0.5 min-h-[44px] font-medium text-sm whitespace-nowrap transition-colors duration-200;
-    background: transparent;
-    border: 0;
+    @apply inline-flex items-center gap-2 px-0 pb-0.5 min-h-[44px] font-medium text-sm whitespace-nowrap transition-colors duration-200 bg-transparent border-0 underline;
     color: var(--store-text);
-    text-decoration: underline;
     text-decoration-thickness: 1px;
     text-underline-offset: 6px;
   }
@@ -1215,7 +1094,7 @@ html {
     outline: 2px solid var(--brand-second);
     outline-offset: 2px;
   }
-  .store-btn:disabled, .store-btn[aria-disabled="true"] { opacity: 0.45; cursor: not-allowed; }
+  .store-btn:disabled, .store-btn[aria-disabled="true"] { @apply opacity-[0.45] cursor-not-allowed; }
 
   /* ---- 2) cart badge: always the main colour, same as the primary button ---- */
   .store-cart-badge {
@@ -1232,13 +1111,9 @@ html {
   /* ---- 4) mobile: every section / page heading is centred ---- */
   @media (max-width: 767.98px) {
     .store-page-header, .store-section-head {
-      flex-direction: column;
-      flex-wrap: nowrap;
-      justify-content: center;
-      align-items: center;
-      text-align: center;
+      @apply flex-col flex-nowrap justify-center items-center text-center;
     }
-    .store-section-head > * { align-items: center; text-align: center; }
-    .store-heading { text-align: center; }
+    .store-section-head > * { @apply items-center text-center; }
+    .store-heading { @apply text-center; }
   }
 }
