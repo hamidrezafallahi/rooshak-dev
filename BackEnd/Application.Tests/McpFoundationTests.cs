@@ -1,4 +1,14 @@
 using System.Net;
+using Application.Capabilities.PublicDiscovery;
+using MediatR;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using OnlineShop.Domain.Entities;
+using OnlineShop.Domain.Interfaces;
+using OnlineShop.Infrastructure.Persistence;
+using OnlineShop.Infrastructure.Repositories;
+using Domain.Interfaces;
+using Infrastructure.Repository;
 using ModelContextProtocol.Client;
 using System.Text.Json;
 using Api.AgentInterface;
@@ -77,11 +87,42 @@ public class McpFoundationTests
     }
 
     [Fact]
-    public async Task Sdk_discovery_and_invocation_expose_only_the_public_pilot_tool()
+    public async Task Sdk_discovery_and_invocation_expose_only_public_read_tools()
     {
         var b = Builder(Environments.Staging, true);
+        b.Services.AddDbContext<AppDbContext>(o => o.UseInMemoryDatabase(Guid.NewGuid().ToString()));
+        b.Services.AddScoped<IProductRepository, ProductRepository>();
+        b.Services.AddScoped<IBrandRepository, BrandRepository>();
+        b.Services.AddScoped<ICategoryRepository, CategoryRepository>();
+        b.Services.AddScoped<IBlogRepository, BlogRepository>();
+        b.Services.AddScoped<IFaqRepository, FaqRepository>();
+        b.Services.AddScoped<IShippingMethodRepository, ShippingMethodRepository>();
+        b.Services.AddMediatR(o =>
+        {
+            o.TypeEvaluator = type => type == typeof(PublicDiscoveryHandler);
+            o.RegisterServicesFromAssemblyContaining<PublicDiscoveryHandler>();
+        });
         Assert.True(AgentInterfaceHosting.AddPilot(b.Services, b.Configuration, b.Environment));
         await using var app = b.Build();
+        await using (var scope = app.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var visible = Brand.Create("public-fixture", "description", 1);
+            var inactive = Brand.Create("inactive-secret", "description", 1);
+            inactive.SetActive(false, 1);
+            var deleted = Brand.Create("deleted-secret", "description", 1);
+            deleted.Delete(1);
+            db.Brands.AddRange(visible, inactive, deleted, Brand.Create("public-second", "description", 1));
+            var category = Category.Create("sample", "description", "sample", "description", false, true, null, 1);
+            db.Categories.Add(category);
+            await db.SaveChangesAsync();
+            var publicProduct = Product.Create("sample-public-product", "description", category.Id, visible.Id, null!, 1);
+            var inactiveProduct = Product.Create("sample-inactive-secret", "description", category.Id, visible.Id, null!, 1);
+            inactiveProduct.SetActive(false, 1);
+            var hiddenBrandProduct = Product.Create("sample-hidden-brand", "description", category.Id, inactive.Id, null!, 1);
+            db.Products.AddRange(publicProduct, inactiveProduct, hiddenBrandProduct);
+            await db.SaveChangesAsync();
+        }
         AgentInterfaceHosting.UseTransportGuard(app);
         AgentInterfaceHosting.MapPilot(app);
         app.MapGet("/baseline-rest", () => "rest-ok");
@@ -96,15 +137,30 @@ public class McpFoundationTests
         }, http);
         await using var client = await McpClient.CreateAsync(transport, cancellationToken: timeout.Token);
         var tools = await client.ListToolsAsync(cancellationToken: timeout.Token);
-        var tool = Assert.Single(tools);
-        Assert.Equal("get_store_info", tool.Name);
-        Assert.True(tool.ProtocolTool.Annotations?.ReadOnlyHint == true);
+        Assert.Equal(new[] { "get_article", "get_faq", "get_product_details", "get_product_specifications", "get_store_info", "list_brands", "list_categories", "list_shipping_methods", "search_articles", "search_products" }, tools.Select(t => t.Name).Order().ToArray());
+        Assert.All(tools, tool => Assert.True(tool.ProtocolTool.Annotations?.ReadOnlyHint == true));
+        Assert.DoesNotContain(tools.Single(t => t.Name == "search_products").ProtocolTool.InputSchema.GetRawText(), "sender");
         var result = await client.CallToolAsync("get_store_info", new Dictionary<string, object?>(),
             cancellationToken: timeout.Token);
         Assert.NotEqual(true, result.IsError);
         var json = JsonSerializer.Serialize(result);
         Assert.Contains("Rooshak", json);
-        Assert.Contains("transport-pilot", json);
+        Assert.Contains("public-discovery", json);
+        var brands = await client.CallToolAsync("list_brands", new Dictionary<string, object?> { ["limit"] = 1 }, cancellationToken: timeout.Token);
+        var brandJson = JsonSerializer.Serialize(brands);
+        Assert.NotEqual(true, brands.IsError);
+        Assert.Contains("public-fixture", brandJson);
+        Assert.DoesNotContain("inactive-secret", brandJson);
+        Assert.DoesNotContain("deleted-secret", brandJson);
+        Assert.Contains("nextAfterId", brandJson, StringComparison.OrdinalIgnoreCase);
+        var products = await client.CallToolAsync("search_products", new Dictionary<string, object?> { ["query"] = "sample" }, cancellationToken: timeout.Token);
+        var productJson = JsonSerializer.Serialize(products);
+        Assert.NotEqual(true, products.IsError);
+        Assert.Contains("sample-public-product", productJson);
+        Assert.DoesNotContain("sample-inactive-secret", productJson);
+        Assert.DoesNotContain("sample-hidden-brand", productJson);
+        var invalid = await client.CallToolAsync("list_brands", new Dictionary<string, object?> { ["limit"] = 21 }, cancellationToken: timeout.Token);
+        Assert.Contains("invalid_request", JsonSerializer.Serialize(invalid));
         Assert.Equal("rest-ok", await http.GetStringAsync("/baseline-rest", timeout.Token));
     }
 
@@ -113,6 +169,6 @@ public class McpFoundationTests
     {
         var info = FoundationTools.GetStoreInfo();
         Assert.Equal("Rooshak", info.Site);
-        Assert.False(info.BusinessToolsEnabled);
+        Assert.True(info.BusinessToolsEnabled);
     }
 }

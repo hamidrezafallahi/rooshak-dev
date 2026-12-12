@@ -5,7 +5,7 @@ using ModelContextProtocol.Server;
 
 namespace Api.AgentInterface;
 
-// Initial transport-only pilot. No business commands, database access or protected tools.
+// Anonymous read-only resource; no business commands or protected tools.
 public static class AgentInterfaceHosting
 {
     public const string Path = "/mcp";
@@ -24,8 +24,28 @@ public static class AgentInterfaceHosting
             {
                 var tools = new McpServerPrimitiveCollection<McpServerTool>();
                 if (http.Request.Path.Value == Path)
+                {
                     tools.Add(McpServerTool.Create(typeof(FoundationTools).GetMethod(nameof(FoundationTools.GetStoreInfo))!,
                         target: null, options: new() { Services = http.RequestServices }));
+                    tools.Add(McpServerTool.Create(typeof(PublicDiscoveryTools).GetMethod(nameof(PublicDiscoveryTools.SearchProducts))!,
+                        target: null, options: new() { Services = http.RequestServices }));
+                    tools.Add(McpServerTool.Create(typeof(PublicDiscoveryTools).GetMethod(nameof(PublicDiscoveryTools.GetProductDetails))!,
+                        target: null, options: new() { Services = http.RequestServices }));
+                    tools.Add(McpServerTool.Create(typeof(PublicDiscoveryTools).GetMethod(nameof(PublicDiscoveryTools.GetProductSpecifications))!,
+                        target: null, options: new() { Services = http.RequestServices }));
+                    tools.Add(McpServerTool.Create(typeof(PublicDiscoveryTools).GetMethod(nameof(PublicDiscoveryTools.ListBrands))!,
+                        target: null, options: new() { Services = http.RequestServices }));
+                    tools.Add(McpServerTool.Create(typeof(PublicDiscoveryTools).GetMethod(nameof(PublicDiscoveryTools.ListCategories))!,
+                        target: null, options: new() { Services = http.RequestServices }));
+                    tools.Add(McpServerTool.Create(typeof(PublicDiscoveryTools).GetMethod(nameof(PublicDiscoveryTools.SearchArticles))!,
+                        target: null, options: new() { Services = http.RequestServices }));
+                    tools.Add(McpServerTool.Create(typeof(PublicDiscoveryTools).GetMethod(nameof(PublicDiscoveryTools.GetArticle))!,
+                        target: null, options: new() { Services = http.RequestServices }));
+                    tools.Add(McpServerTool.Create(typeof(PublicDiscoveryTools).GetMethod(nameof(PublicDiscoveryTools.GetFaq))!,
+                        target: null, options: new() { Services = http.RequestServices }));
+                    tools.Add(McpServerTool.Create(typeof(PublicDiscoveryTools).GetMethod(nameof(PublicDiscoveryTools.ListShippingMethods))!,
+                        target: null, options: new() { Services = http.RequestServices }));
+                }
                 session.ToolCollection = tools;
                 return Task.CompletedTask;
             };
@@ -50,6 +70,7 @@ public static class AgentInterfaceHosting
             if (http.Request.Path.StartsWithSegments(Path))
             {
                 http.Response.Headers.CacheControl = "no-store";
+                http.Response.Headers["X-Request-Id"] = http.TraceIdentifier;
                 if (http.Request.Path.Value != Path)
                 { http.Response.StatusCode = 404; return; }
                 if (!http.Request.IsHttps ||
@@ -61,6 +82,23 @@ public static class AgentInterfaceHosting
                 if (size is { IsReadOnly: false }) size.MaxRequestBodySize = MaxBodyBytes;
                 if (http.Request.ContentLength > MaxBodyBytes)
                 { http.Response.StatusCode = 413; return; }
+                var original = http.RequestAborted;
+                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(original);
+                deadline.CancelAfter(TimeSpan.FromSeconds(15));
+                http.RequestAborted = deadline.Token;
+                try { await next(http); }
+                catch (OperationCanceledException) when (!original.IsCancellationRequested && deadline.IsCancellationRequested)
+                {
+                    if (http.Response.HasStarted) http.Abort();
+                    else http.Response.StatusCode = 504;
+                }
+                finally
+                {
+                    http.RequestAborted = original;
+                    app.Logger.LogInformation("MCP public request {TraceId} completed with {StatusCode}",
+                        http.TraceIdentifier, http.Response.StatusCode);
+                }
+                return;
             }
             await next(http);
         });
@@ -74,6 +112,6 @@ public sealed record StoreInfo(string Site, string Capability, bool BusinessTool
 public static class FoundationTools
 {
     [McpServerTool(Name = "get_store_info", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
-    [Description("Returns public Rooshak pilot identity only. Not a database or commerce health check.")]
-    public static StoreInfo GetStoreInfo() => new("Rooshak", "transport-pilot", false);
+    [Description("Returns Rooshak public discovery identity. No transactional tools or commerce health guarantee.")]
+    public static StoreInfo GetStoreInfo() => new("Rooshak", "public-discovery", true);
 }

@@ -5,3 +5,5 @@
 - No production actions, real payment, publication, Docker push, migrations or merge authorized.
 
 - Exact initial Rooshak HEAD 94c4415b4d524a31381cafcb34a684058a5a7cd8: frontend 48986471164 success; backend 48986471254 success, job 150670996567 log reports Test Run Successful, Total tests: 7, Passed: 7. No local execution claimed. New SDK wire test verifies discovery, read-only annotation, invocation result and unrelated synthetic REST route. Pending new-head CI; TestServer is not external TLS/Docker or complete REST compatibility evidence. See ARCHITECTURE.md for frozen reference CI.
+
+- Exact prior HEAD a4ab7f3a69b04c725026e94176f8d20038e4dc86: frontend 48987354219 and backend 48987354227 completed success; job 150673791523 log: 8 total, 8 passed. New 02A test uses official SDK through TestServer, MediatR, actual repository classes and disposable EF InMemory (test-only dependency); tests tool inventory, read-only annotation, visible vs inactive/deleted brand/product filtering, invalid limit and synthetic REST coexistence. Not PostgreSQL SQL translation or actual TLS/proxy evidence. New CI pending.
