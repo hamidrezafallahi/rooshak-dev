@@ -1,7 +1,10 @@
 using System.Net;
+using ModelContextProtocol.Client;
+using System.Text.Json;
 using Api.AgentInterface;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Hosting;
@@ -71,6 +74,38 @@ public class McpFoundationTests
         Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/mcp/admin")).StatusCode);
         using var payload = new StringContent(new string('x', AgentInterfaceHosting.MaxBodyBytes + 1));
         Assert.Equal(HttpStatusCode.RequestEntityTooLarge, (await client.PostAsync("/mcp", payload)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Sdk_discovery_and_invocation_expose_only_the_public_pilot_tool()
+    {
+        var b = Builder(Environments.Staging, true);
+        Assert.True(AgentInterfaceHosting.AddPilot(b.Services, b.Configuration, b.Environment));
+        await using var app = b.Build();
+        AgentInterfaceHosting.UseTransportGuard(app);
+        AgentInterfaceHosting.MapPilot(app);
+        app.MapGet("/baseline-rest", () => "rest-ok");
+        await app.StartAsync();
+        using var http = app.GetTestClient();
+        http.BaseAddress = new Uri("https://shop.example.test/");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var transport = new HttpClientTransport(new()
+        {
+            Endpoint = new Uri("https://shop.example.test/mcp"),
+            Name = "Rooshak-CI"
+        }, http);
+        await using var client = await McpClient.CreateAsync(transport, cancellationToken: timeout.Token);
+        var tools = await client.ListToolsAsync(cancellationToken: timeout.Token);
+        var tool = Assert.Single(tools);
+        Assert.Equal("get_store_info", tool.Name);
+        Assert.True(tool.ProtocolTool.Annotations?.ReadOnlyHint == true);
+        var result = await client.CallToolAsync("get_store_info", new Dictionary<string, object?>(),
+            cancellationToken: timeout.Token);
+        Assert.NotEqual(true, result.IsError);
+        var json = JsonSerializer.Serialize(result);
+        Assert.Contains("Rooshak", json);
+        Assert.Contains("transport-pilot", json);
+        Assert.Equal("rest-ok", await http.GetStringAsync("/baseline-rest", timeout.Token));
     }
 
     [Fact]
