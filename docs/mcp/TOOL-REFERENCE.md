@@ -1,0 +1,3 @@
+# Tool reference
+Only authored initial tool: get_store_info (anonymous, no args, read-only/idempotent/non-destructive; result contains site=Rooshak, capability=transport-pilot, businessToolsEnabled=false). No data or business health guarantee. Disabled by default; no protected endpoints. Actual SDK discovery and invocation not yet verified.
+For all planned tools and seams see CAPABILITY-INVENTORY.md. Frozen Studio profile and extension boundaries in ARCHITECTURE.md. Do not advertise planned tools as available; list exact schemas, scopes, errors, side effects, confirmation, idempotency and example synthetic payload when implemented. No generic command dispatch.
