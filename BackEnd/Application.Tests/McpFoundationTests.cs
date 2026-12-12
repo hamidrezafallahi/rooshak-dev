@@ -4,6 +4,7 @@ using MediatR;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using OnlineShop.Domain.Entities;
+using OnlineShop.Domain.ValueObjects;
 using OnlineShop.Domain.Interfaces;
 using OnlineShop.Infrastructure.Persistence;
 using OnlineShop.Infrastructure.Repositories;
@@ -90,7 +91,8 @@ public class McpFoundationTests
     public async Task Sdk_discovery_and_invocation_expose_only_public_read_tools()
     {
         var b = Builder(Environments.Staging, true);
-        b.Services.AddDbContext<AppDbContext>(o => o.UseInMemoryDatabase(Guid.NewGuid().ToString()));
+        var databaseName = Guid.NewGuid().ToString();
+        b.Services.AddDbContext<AppDbContext>(o => o.UseInMemoryDatabase(databaseName));
         b.Services.AddScoped<IProductRepository, ProductRepository>();
         b.Services.AddScoped<IBrandRepository, BrandRepository>();
         b.Services.AddScoped<ICategoryRepository, CategoryRepository>();
@@ -116,10 +118,10 @@ public class McpFoundationTests
             var category = Category.Create("sample", "description", "sample", "description", false, true, null, 1);
             db.Categories.Add(category);
             await db.SaveChangesAsync();
-            var publicProduct = Product.Create("sample-public-product", "description", category.Id, visible.Id, null!, 1);
-            var inactiveProduct = Product.Create("sample-inactive-secret", "description", category.Id, visible.Id, null!, 1);
+            var publicProduct = Product.Create("sample-public-product", "description", category.Id, visible.Id, new ProductDimensions(null, null, null, null), 1);
+            var inactiveProduct = Product.Create("sample-inactive-secret", "description", category.Id, visible.Id, new ProductDimensions(null, null, null, null), 1);
             inactiveProduct.SetActive(false, 1);
-            var hiddenBrandProduct = Product.Create("sample-hidden-brand", "description", category.Id, inactive.Id, null!, 1);
+            var hiddenBrandProduct = Product.Create("sample-hidden-brand", "description", category.Id, inactive.Id, new ProductDimensions(null, null, null, null), 1);
             db.Products.AddRange(publicProduct, inactiveProduct, hiddenBrandProduct);
             await db.SaveChangesAsync();
         }
@@ -139,7 +141,7 @@ public class McpFoundationTests
         var tools = await client.ListToolsAsync(cancellationToken: timeout.Token);
         Assert.Equal(new[] { "get_article", "get_faq", "get_product_details", "get_product_specifications", "get_store_info", "list_brands", "list_categories", "list_shipping_methods", "search_articles", "search_products" }, tools.Select(t => t.Name).Order().ToArray());
         Assert.All(tools, tool => Assert.True(tool.ProtocolTool.Annotations?.ReadOnlyHint == true));
-        Assert.DoesNotContain(tools.Single(t => t.Name == "search_products").ProtocolTool.InputSchema.GetRawText(), "sender");
+        Assert.DoesNotContain("sender", tools.Single(t => t.Name == "search_products").ProtocolTool.InputSchema.GetRawText());
         var result = await client.CallToolAsync("get_store_info", new Dictionary<string, object?>(),
             cancellationToken: timeout.Token);
         Assert.NotEqual(true, result.IsError);
