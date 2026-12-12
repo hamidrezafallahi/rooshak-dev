@@ -45,6 +45,14 @@ public static class AgentInterfaceHosting
                         target: null, options: new() { Services = http.RequestServices }));
                     tools.Add(McpServerTool.Create(typeof(PublicDiscoveryTools).GetMethod(nameof(PublicDiscoveryTools.ListShippingMethods))!,
                         target: null, options: new() { Services = http.RequestServices }));
+                    tools.Add(McpServerTool.Create(typeof(PublicDiscoveryTools).GetMethod(nameof(PublicDiscoveryTools.GetProductAvailability))!,
+                        target: null, options: new() { Services = http.RequestServices }));
+                    tools.Add(McpServerTool.Create(typeof(PublicDiscoveryTools).GetMethod(nameof(PublicDiscoveryTools.ListPublicOffers))!,
+                        target: null, options: new() { Services = http.RequestServices }));
+                    tools.Add(McpServerTool.Create(typeof(PublicDiscoveryTools).GetMethod(nameof(PublicDiscoveryTools.CompareProducts))!,
+                        target: null, options: new() { Services = http.RequestServices }));
+                    tools.Add(McpServerTool.Create(typeof(PublicDiscoveryTools).GetMethod(nameof(PublicDiscoveryTools.GetPageMetadata))!,
+                        target: null, options: new() { Services = http.RequestServices }));
                 }
                 session.ToolCollection = tools;
                 return Task.CompletedTask;

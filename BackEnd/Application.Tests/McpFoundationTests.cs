@@ -9,6 +9,7 @@ using OnlineShop.Domain.Interfaces;
 using OnlineShop.Infrastructure.Persistence;
 using OnlineShop.Infrastructure.Repositories;
 using Domain.Interfaces;
+using Domain.Entities;
 using Infrastructure.Repository;
 using ModelContextProtocol.Client;
 using System.Text.Json;
@@ -99,13 +100,16 @@ public class McpFoundationTests
         b.Services.AddScoped<IBlogRepository, BlogRepository>();
         b.Services.AddScoped<IFaqRepository, FaqRepository>();
         b.Services.AddScoped<IShippingMethodRepository, ShippingMethodRepository>();
+        b.Services.AddScoped<IProductOfferRepository, ProductOfferRepository>();
+        b.Services.AddScoped<ISeoSettingRepository, SeoSettingRepository>();
         b.Services.AddMediatR(o =>
         {
-            o.TypeEvaluator = type => type == typeof(PublicDiscoveryHandler);
+            o.TypeEvaluator = type => type == typeof(PublicDiscoveryHandler) || type == typeof(PublicCommerceDiscoveryHandler);
             o.RegisterServicesFromAssemblyContaining<PublicDiscoveryHandler>();
         });
         Assert.True(AgentInterfaceHosting.AddPilot(b.Services, b.Configuration, b.Environment));
         await using var app = b.Build();
+        int productId, secondId, hiddenId;
         await using (var scope = app.Services.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -122,7 +126,31 @@ public class McpFoundationTests
             var inactiveProduct = Product.Create("sample-inactive-secret", "description", category.Id, visible.Id, new ProductDimensions(null, null, null, null), 1);
             inactiveProduct.SetActive(false, 1);
             var hiddenBrandProduct = Product.Create("sample-hidden-brand", "description", category.Id, inactive.Id, new ProductDimensions(null, null, null, null), 1);
-            db.Products.AddRange(publicProduct, inactiveProduct, hiddenBrandProduct);
+            var secondProduct = Product.Create("second-public", "description", category.Id, visible.Id, new ProductDimensions(null, null, null, null), 1);
+            db.Products.AddRange(publicProduct, inactiveProduct, hiddenBrandProduct, secondProduct);
+            var seller = User.Create("public-supplier", "private@example.test", "09000000000", "private-description");
+            var inactiveSeller = User.Create("inactive-supplier", "inactive@example.test", "09000000001", "");
+            inactiveSeller.SetActive(false, 1);
+            db.Users.AddRange(seller, inactiveSeller);
+            await db.SaveChangesAsync();
+            productId = publicProduct.Id; secondId = secondProduct.Id; hiddenId = inactiveProduct.Id;
+            var offer = ProductOffers.Create(productId, seller.Id, 1000, 3, 1, "magnification", "3.5x");
+            var outOfStock = ProductOffers.Create(productId, seller.Id, 2000, 0, 1, "magnification", "4x");
+            db.ProductOffers.AddRange(offer, outOfStock, ProductOffers.Create(productId, inactiveSeller.Id, 1, 5, 1),
+                ProductOffers.Create(hiddenId, seller.Id, 1, 5, 1));
+            var now = DateTime.UtcNow;
+            var activeDiscount = Discount.Create("active", 10, true, now.AddDays(-1), now.AddDays(1), 1, 1);
+            var inactiveDiscount = Discount.Create("inactive", 99, true, now.AddDays(-1), now.AddDays(1), 9, 1);
+            inactiveDiscount.SetActive(false, 1);
+            var linkDiscount = Discount.Create("inactive-link", 80, true, now.AddDays(-1), now.AddDays(1), 8, 1);
+            db.Discounts.AddRange(activeDiscount, inactiveDiscount, linkDiscount);
+            await db.SaveChangesAsync();
+            var disabledLink = ProductOfferDiscount.Create(offer.Id, linkDiscount.Id, 1);
+            disabledLink.SetActive(false, 1);
+            db.Set<ProductOfferDiscount>().AddRange(ProductOfferDiscount.Create(offer.Id, activeDiscount.Id, 1),
+                ProductOfferDiscount.Create(offer.Id, inactiveDiscount.Id, 1), disabledLink);
+            db.SeoSettings.Add(SeoSetting.Create("products", "prefix", "public-seo-title", "English title",
+                "description", "description", null, null, null, null, true, true, 1, "private-admin-note", 1));
             await db.SaveChangesAsync();
         }
         AgentInterfaceHosting.UseTransportGuard(app);
@@ -139,7 +167,7 @@ public class McpFoundationTests
         }, http);
         await using var client = await McpClient.CreateAsync(transport, cancellationToken: timeout.Token);
         var tools = await client.ListToolsAsync(cancellationToken: timeout.Token);
-        Assert.Equal(new[] { "get_article", "get_faq", "get_product_details", "get_product_specifications", "get_store_info", "list_brands", "list_categories", "list_shipping_methods", "search_articles", "search_products" }, tools.Select(t => t.Name).Order().ToArray());
+        Assert.Equal(new[] { "compare_products", "get_article", "get_faq", "get_page_metadata", "get_product_availability", "get_product_details", "get_product_specifications", "get_store_info", "list_brands", "list_categories", "list_public_offers", "list_shipping_methods", "search_articles", "search_products" }, tools.Select(t => t.Name).Order().ToArray());
         Assert.All(tools, tool => Assert.True(tool.ProtocolTool.Annotations?.ReadOnlyHint == true));
         Assert.DoesNotContain("sender", tools.Single(t => t.Name == "search_products").ProtocolTool.InputSchema.GetRawText());
         var result = await client.CallToolAsync("get_store_info", new Dictionary<string, object?>(),
@@ -163,6 +191,40 @@ public class McpFoundationTests
         Assert.DoesNotContain("sample-hidden-brand", productJson);
         var invalid = await client.CallToolAsync("list_brands", new Dictionary<string, object?> { ["limit"] = 21 }, cancellationToken: timeout.Token);
         Assert.Contains("invalid_request", JsonSerializer.Serialize(invalid));
+        var availability = await client.CallToolAsync("get_product_availability", new Dictionary<string, object?> { ["productId"] = productId }, cancellationToken: timeout.Token);
+        Assert.NotEqual(true, availability.IsError);
+        var offerJson = JsonSerializer.Serialize(availability);
+        Assert.Contains("3.5x", offerJson);
+        Assert.Contains("4x", offerJson);
+        Assert.Contains("toman", offerJson);
+        Assert.DoesNotContain("private@example.test", offerJson);
+        Assert.DoesNotContain("inactive-supplier", offerJson);
+        await using (var scope = app.Services.CreateAsyncScope())
+        {
+            var sender = scope.ServiceProvider.GetRequiredService<ISender>();
+            var page = await sender.Send(new GetPublicAvailability(productId, 0, 20));
+            Assert.Equal(2, page.Items.Count);
+            var priced = page.Items.Single(x => x.VariantValue == "3.5x");
+            Assert.Equal(900m, priced.FinalPrice);
+            Assert.Equal(1000m, priced.BasePrice);
+            Assert.True(priced.InStock);
+            Assert.False(page.Items.Single(x => x.VariantValue == "4x").InStock);
+            var publicOffers = await sender.Send(new ListPublicOffers(0, 20));
+            Assert.Single(publicOffers.Items);
+            Assert.Equal("not_found", (await sender.Send(new GetPublicAvailability(hiddenId, 0, 20))).Error);
+            var compared = await sender.Send(new ComparePublicProducts([productId, secondId]));
+            Assert.Equal(2, compared.Items.Count);
+            Assert.True(compared.Items.Single(x => x.Id == productId).InStock);
+            Assert.False(compared.Items.Single(x => x.Id == secondId).InStock);
+            Assert.Equal("not_found", (await sender.Send(new ComparePublicProducts([productId, hiddenId]))).Error);
+            Assert.Equal("invalid_request", (await sender.Send(new ComparePublicProducts([productId, productId]))).Error);
+        }
+        var metadata = await client.CallToolAsync("get_page_metadata", new Dictionary<string, object?> { ["path"] = "products" }, cancellationToken: timeout.Token);
+        Assert.NotEqual(true, metadata.IsError);
+        Assert.Contains("public-seo-title", JsonSerializer.Serialize(metadata));
+        Assert.DoesNotContain("private-admin-note", JsonSerializer.Serialize(metadata));
+        var unsafePath = await client.CallToolAsync("get_page_metadata", new Dictionary<string, object?> { ["path"] = "products/../admin" }, cancellationToken: timeout.Token);
+        Assert.Contains("invalid_request", JsonSerializer.Serialize(unsafePath));
         Assert.Equal("rest-ok", await http.GetStringAsync("/baseline-rest", timeout.Token));
     }
 

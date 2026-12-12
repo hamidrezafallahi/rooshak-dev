@@ -33,6 +33,10 @@ public sealed record ListPublicShipping(int AfterId, int Limit) : IRequest<Publi
 public static class PublicDiscoveryRules
 {
     public const int ArticleChunkSize = 8000;
+    public static IQueryable<Product> VisibleProducts(IProductRepository products) => products.Query(p => p.IsActive && !p.IsDeleted
+        && p.Category.IsActive && !p.Category.IsDeleted
+        && (p.Category.ParentCategoryId == null || (p.Category.ParentCategory != null && p.Category.ParentCategory.IsActive && !p.Category.ParentCategory.IsDeleted))
+        && (p.BrandId == null || (p.Brand != null && p.Brand.IsActive && !p.Brand.IsDeleted))).AsNoTracking();
     public static bool Page(int afterId, int limit) => afterId >= 0 && limit is >= 1 and <= 20;
     public static bool Search(string? query) => query is not null && query.Length <= 100
         && query.Trim().Length >= 2 && !query.Any(char.IsControl);
@@ -62,9 +66,7 @@ public sealed class PublicDiscoveryHandler(
     IRequestHandler<ListPublicShipping, PublicPage<ShippingSummary>>
 {
     // Conservative public visibility: active product, active category, active optional brand.
-    private IQueryable<Product> VisibleProducts() => products.Query(p => p.IsActive && !p.IsDeleted
-        && p.Category.IsActive && !p.Category.IsDeleted
-        && (p.BrandId == null || (p.Brand != null && p.Brand.IsActive && !p.Brand.IsDeleted))).AsNoTracking();
+    private IQueryable<Product> VisibleProducts() => PublicDiscoveryRules.VisibleProducts(products);
 
     public Task<PublicPage<ProductSummary>> Handle(SearchPublicProducts r, CancellationToken ct)
     {

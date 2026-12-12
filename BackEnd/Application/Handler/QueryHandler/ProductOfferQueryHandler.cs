@@ -212,7 +212,7 @@ public class ProductOfferQueryHandler(IProductOfferRepository _offerRepo,IEntity
         var now = DateTime.UtcNow;
         var offers = await _offerRepo.Query().Include(o => o.Product)
                 .Where(o => o.ProductId == request.ProductId && o.IsActive && !o.IsDeleted)
-            .Include(o => o.Supplier).ToListAsync();
+             .Include(o => o.Supplier).Include(o => o.Discounts).ThenInclude(d => d.Discount).ToListAsync(cancellationToken);
 
         var dtos = offers.Select(offer => new ProductOfferDto
         {
@@ -255,7 +255,7 @@ public class ProductOfferQueryHandler(IProductOfferRepository _offerRepo,IEntity
     public async Task<ServiceResult<List<ProductOfferDto>>> Handle(GetProductOffersBySellerIdQuery request, CancellationToken cancellationToken)
     {
         var now = DateTime.UtcNow;
-        var offers = _offerRepo.Query(offer => offer.IsActive).Include(o => o.Supplier).Include(o => o.Product).ToList();
+        var offers = _offerRepo.Query(offer => offer.IsActive).Include(o => o.Supplier).Include(o => o.Product).Include(o => o.Discounts).ThenInclude(d => d.Discount).ToList();
 
         var dtos = offers.Select(offer => new ProductOfferDto
         {
