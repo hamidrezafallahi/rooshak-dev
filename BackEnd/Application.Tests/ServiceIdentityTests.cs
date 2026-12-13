@@ -290,7 +290,7 @@ public sealed class ServiceIdentityTests
         b.Services.AddScoped<IProductRepository, ProductRepository>();
         b.Services.AddScoped<IBrandRepository, BrandRepository>();
         b.Services.AddScoped<ICategoryRepository, CategoryRepository>();
-        b.Services.AddSingleton<IHttpClientFactory, NeverNetwork>();
+        b.Services.AddSingleton<IHttpClientFactory>(new NeverNetwork());
         b.Services.AddScoped<ISeoOpsService, SeoOpsService>();
         Assert.True(b.Services.AddServiceIdentity(b.Configuration, b.Environment));
         Assert.True(AgentInterfaceHosting.AddPilot(b.Services, b.Configuration, b.Environment));
