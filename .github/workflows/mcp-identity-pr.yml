@@ -22,6 +22,7 @@ on:
       - 'BackEnd/Domain/Interfaces/ICheckoutOperationRepository.cs'
       - 'BackEnd/Infrastructure/Persistence/CheckoutReservationExpiry.cs'
       - 'BackEnd/Infrastructure/Services/payment/ManagedZarinpalGateway.cs'
+      - 'BackEnd/Infrastructure/Services/payment/ManagedPaymentOrchestrator.cs'
       - 'BackEnd/Infrastructure/Persistence/Configurations/CheckoutOperationConfiguration.cs'
       - 'BackEnd/Infrastructure/Migrations/*CustomerCheckoutOperations*.cs'
       - 'BackEnd/Infrastructure/Migrations/*ManagedCheckoutPayment*.cs'

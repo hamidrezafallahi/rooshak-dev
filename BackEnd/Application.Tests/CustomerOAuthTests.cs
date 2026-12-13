@@ -24,6 +24,7 @@ using OnlineShop.Infrastructure.Persistence;
 using OnlineShop.Infrastructure.Repositories;
 using OnlineShop.Infrastructure.Persistence.Repositories;
 using Infrastructure.Repository;
+using Infrastructure.Services.payment;
 using OnlineShop.Domain.ValueObjects;
 using System.Security.Claims;
 using System.Security.Cryptography;
@@ -118,6 +119,11 @@ public sealed class CustomerOAuthTests
         builder.Services.AddScoped<CustomerCheckoutHandler>();
         builder.Services.AddScoped<CustomerOrderCreation>();
         builder.Services.AddScoped<CustomerCheckoutApproval>();
+        builder.Services.AddScoped<IPaymentRepository, PaymentRepository>();
+        builder.Services.AddScoped<ManagedCheckoutPayment>();
+        builder.Services.AddScoped<ManagedPaymentOrchestrator>();
+        // Denied endpoint tests must never contact any gateway.
+        builder.Services.AddSingleton(new ManagedZarinpalGateway(new HttpClient(new RejectGatewayHandler())));
         builder.Services.AddMediatR(o =>
         {
             o.TypeEvaluator = type => type == typeof(CustomerReadHandler);
@@ -503,6 +509,46 @@ public sealed class CustomerOAuthTests
         Assert.Equal(HttpStatusCode.Forbidden, otherSession.StatusCode);
         using var disabledCommit = await DecisionRequest(otherHuman, "approve", signature, expires);
         Assert.Equal(HttpStatusCode.Forbidden, disabledCommit.StatusCode);
+        // Managed payment starts are default-off, sandbox only, and independently signed.
+        var payPath = "/api/customer-oauth/managed-payment/" + syntheticOperation.ToString("D");
+        const string paymentSecret = "synthetic-managed-payment-secret-test-only";
+        app.Configuration["CustomerCheckout:PaymentSecret"] = paymentSecret;
+        app.Configuration["ManagedPayment:MerchantId"] = Guid.NewGuid().ToString("D");
+        app.Configuration["ManagedPayment:MethodCode"] = "fixture";
+        app.Configuration["ManagedPayment:Profile"] = "sandbox";
+        var paymentExpiry = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 30;
+        var paymentSignature = ManagedPaymentEndpoints.Sign(paymentSecret, otherHuman, syntheticOperation, revision, "start", paymentExpiry, Resource);
+        async Task<HttpResponseMessage> PaymentAction(string bearer, string action, string sig, long expiry, bool injectAmount = false)
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Post, payPath);
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
+            var fields = new Dictionary<string, string>
+            {
+                ["revision"] = revision, ["action"] = action, ["expires"] = expiry.ToString(System.Globalization.CultureInfo.InvariantCulture), ["signature"] = sig
+            };
+            if (injectAmount) fields["amount"] = "1";
+            req.Content = new FormUrlEncodedContent(fields);
+            return await http.SendAsync(req);
+        }
+        using var disabledPayment = await PaymentAction(otherHuman, "start", paymentSignature, paymentExpiry);
+        Assert.Equal(HttpStatusCode.NotFound, disabledPayment.StatusCode);
+        app.Configuration["AgentInterface:ManagedPaymentReconciliationEnabled"] = "true";
+        using var agentPayment = await PaymentAction(approvalToken, "start", paymentSignature, paymentExpiry);
+        Assert.False(agentPayment.IsSuccessStatusCode);
+        using var unsignedPayment = await PaymentAction(otherHuman, "start", new string('0',64), paymentExpiry);
+        Assert.Equal(HttpStatusCode.Forbidden, unsignedPayment.StatusCode);
+        using var switchedAction = await PaymentAction(otherHuman, "verify", paymentSignature, paymentExpiry);
+        Assert.Equal(HttpStatusCode.Forbidden, switchedAction.StatusCode);
+        using var wrongSessionPayment = await PaymentAction(human, "start", paymentSignature, paymentExpiry);
+        Assert.Equal(HttpStatusCode.Forbidden, wrongSessionPayment.StatusCode);
+        using var injectedAmount = await PaymentAction(otherHuman, "start", paymentSignature, paymentExpiry, true);
+        Assert.Equal(HttpStatusCode.BadRequest, injectedAmount.StatusCode);
+        using var pausedPayment = await PaymentAction(otherHuman, "start", paymentSignature, paymentExpiry);
+        Assert.Equal(HttpStatusCode.Forbidden, pausedPayment.StatusCode);
+        app.Configuration["ManagedPayment:Profile"] = "production";
+        using var blockedProductionPayment = await PaymentAction(otherHuman, "start", paymentSignature, paymentExpiry);
+        Assert.Equal(HttpStatusCode.NotFound, blockedProductionPayment.StatusCode);
+        app.Configuration["AgentInterface:ManagedPaymentReconciliationEnabled"] = "false";
         app.Configuration["AgentInterface:CheckoutApprovalsEnabled"] = "false";
 
         // Independent customer subjects and grants. Revoking another customer's grant must fail.
@@ -539,6 +585,12 @@ public sealed class CustomerOAuthTests
         app.Configuration[$"CustomerOAuth:Clients:{otherClient}"] = "false";
         using var removed = await Raw(CustomerOAuth.McpPath, secondToken);
         Assert.False(removed.IsSuccessStatusCode);
+    }
+
+    private sealed class RejectGatewayHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            throw new InvalidOperationException("Denied tests must not contact the gateway.");
     }
 
 }
