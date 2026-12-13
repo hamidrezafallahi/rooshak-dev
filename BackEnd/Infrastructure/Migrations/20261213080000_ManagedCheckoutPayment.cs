@@ -22,13 +22,13 @@ public partial class ManagedCheckoutPayment : Migration
         migrationBuilder.CreateIndex("IX_CheckoutOperations_PaymentId", "CheckoutOperations", "PaymentId", unique: true);
         migrationBuilder.CreateIndex("IX_CheckoutOperations_GatewayMerchantHash_GatewayAuthority", "CheckoutOperations", new[] { "GatewayMerchantHash", "GatewayAuthority" }, unique: true);
         migrationBuilder.CreateIndex("IX_CheckoutOperations_GatewayMerchantHash_GatewayReference", "CheckoutOperations", new[] { "GatewayMerchantHash", "GatewayReference" }, unique: true);
-        migrationBuilder.AddForeignKey("FK_CheckoutOperations_Payments_PaymentId", "CheckoutOperations", "PaymentId",
-            "Payments", principalColumn: "Id", onDelete: ReferentialAction.Restrict);
+        migrationBuilder.AddForeignKey("FK_CheckoutOperations_Payment_PaymentId", "CheckoutOperations", "PaymentId",
+            "Payment", principalColumn: "Id", onDelete: ReferentialAction.Restrict);
     }
 
     protected override void Down(MigrationBuilder migrationBuilder)
     {
-        migrationBuilder.DropForeignKey("FK_CheckoutOperations_Payments_PaymentId", "CheckoutOperations");
+        migrationBuilder.DropForeignKey("FK_CheckoutOperations_Payment_PaymentId", "CheckoutOperations");
         migrationBuilder.DropIndex("IX_CheckoutOperations_PaymentAttemptId", "CheckoutOperations");
         migrationBuilder.DropIndex("IX_CheckoutOperations_PaymentId", "CheckoutOperations");
         migrationBuilder.DropIndex("IX_CheckoutOperations_GatewayMerchantHash_GatewayAuthority", "CheckoutOperations");
