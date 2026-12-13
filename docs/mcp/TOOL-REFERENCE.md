@@ -33,3 +33,5 @@ Offers contain IDs, public seller name/slug, product name/slug, variant, base/fi
 06C1: get_checkout_receipt adds optional paymentState (starting, awaiting_payment, unknown, paid); overall state paid means provider-confirmed settlement. No new tools; customer maximum remains 18, public 14/service 1. No payment URL or gateway authority in MCP receipt. Payment core/adapter only, not reachable via HTTP/MCP until 06C2.
 
 06C2: no new MCP tools or scopes. Human receipt links to storefront payment page; get_checkout_receipt remains safe grant-bound state only, no payment URL/authority/merchant/ref. Managed payment endpoints are human-only and sandbox-only, not MCP. Customer maximum 18/public 14/service 1 unchanged.
+
+07 authored: when content flag enabled, service_identity_health is replaced by content_health, create_article_draft(request), publish_article(request), get_operation_status(request) according to scopes; frozen Studio v1, no other service tools. Maximum authored count 36 (14 public + 18 conditional customer + 4 service). Verify by actual discovery before acceptance; disabled profile retains previous probe. See STUDIO-CONTENT.md for shape.

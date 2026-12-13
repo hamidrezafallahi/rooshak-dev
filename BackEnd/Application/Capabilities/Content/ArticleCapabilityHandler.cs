@@ -19,7 +19,7 @@ public sealed class ArticleCapabilityHandler(IArticleIntegrationStore store, IBl
         config.GetValue<bool>("ContentIntegration:DelegatedApprovalEnabled");
     private int Author(string client) => config.GetValue<int>($"ContentIntegration:Authors:{client}");
     private Task<bool> IsAuthor(int id, CancellationToken ct) => store.Users.AnyAsync(u =>
-        u.Id == id && u.IsActive && !u.IsDeleted &&
+        u.Id == id && u.IsActive && !u.IsDeleted && u.Role.IsActive && !u.Role.IsDeleted &&
         (u.Role.RoleName == "ContentEditor" || u.Role.RoleName == "Admin" || u.Role.RoleName == "SuperAdmin"), ct);
     private IQueryable<ArticleIntegrationLink> Owned(ArticleBinding b) => store.Links.Where(x =>
         x.ClientId == b.ClientId && x.Resource == b.Resource);
