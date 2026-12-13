@@ -16,6 +16,9 @@ public sealed class CustomerCartTests
     [Fact]
     public async Task PostgreSQL_cart_revision_ownership_price_and_concurrent_writes()
     {
+        // Match the existing shop's AddInfrastructure configuration before any Npgsql use.
+        // CI runs this test in its own testhost: Npgsql caches timestamp behavior process-wide.
+        AppContext.SetSwitch("Npgsql.EnableLegacyTimestampBehavior", true);
         var connection = Environment.GetEnvironmentVariable("ROOSHAK_CART_TEST_CONNECTION")
             ?? throw new InvalidOperationException("Run the isolated cart CI database.");
         var parsed = new NpgsqlConnectionStringBuilder(connection);

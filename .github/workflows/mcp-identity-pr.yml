@@ -59,4 +59,7 @@ jobs:
         with:
           name: rooshak-service-identity-migration-review
           path: service-identity.sql
-      - run: dotnet test BackEnd/Application.Tests/Application.Tests.csproj --no-build --filter "FullyQualifiedName~ServiceIdentityTests|FullyQualifiedName~CustomerOAuthTests|FullyQualifiedName~CustomerCartTests|FullyQualifiedName~CatalogApiKeyTests"
+      - name: Identity and delegated OAuth tests (strict UTC provider)
+        run: dotnet test BackEnd/Application.Tests/Application.Tests.csproj --no-build --filter "FullyQualifiedName~ServiceIdentityTests|FullyQualifiedName~CustomerOAuthTests|FullyQualifiedName~CatalogApiKeyTests"
+      - name: Cart relational tests (isolated shop timestamp configuration)
+        run: dotnet test BackEnd/Application.Tests/Application.Tests.csproj --no-build --filter "FullyQualifiedName~CustomerCartTests"
