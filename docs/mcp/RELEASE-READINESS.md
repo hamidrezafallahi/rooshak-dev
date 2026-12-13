@@ -20,7 +20,7 @@ Latest accepted historical gates: 07D 49101017809, 08 49102238896, 09 4910495075
 
 ## Docker / deployment review
 
-Reviewed both actual production Dockerfiles, development compose, .env.example, .dockerignore, gitignore, existing PR/main workflows and full API Program. Production images use non-root users. The production backend Dockerfile defaults to ASPNETCORE_ENVIRONMENT=Production. Existing pilot and service identity startup guards reject MCP activation in Production; do not bypass by relabeling the live website as Staging. All optional capability flags are default off; explicit false defaults added to .env.example. Legacy human storefront remains supported. Optional legacy automation seed password in template is now blank rather than a fixed password; this is not a migration or deletion of existing accounts.
+Reviewed both actual production Dockerfiles, development compose, .env.example, .dockerignore, gitignore, existing PR/main workflows and full API Program. Production images use non-root users. The production backend Dockerfile defaults to ASPNETCORE_ENVIRONMENT=Production. The original R-MCP-11 startup guards rejected all Production activation. R-MCP-ALIGN-01 replaces that absolute block with the explicit AgentInterface:ProductionEnabled operator gate in both MCP and service identity hosting; all individual resource flags are still required. Do not bypass the guard by relabeling the live website as Staging. All optional capability flags are default off; explicit false defaults added to .env.example. Legacy human storefront remains supported. Optional legacy automation seed password in template is now blank rather than a fixed password; this is not a migration or deletion of existing accounts.
 
 Existing /health was liveness-only and startup tolerates migration/database failure. Added /health/ready: verifies shop database connectivity and no pending EF migrations, and the separate identity DB if registered. Default response contains only Healthy/Unhealthy; no schema/connection details. Existing /health remains liveness; backend production Docker health check and development compose use readiness. It is not a full data integrity or schema drift audit, and does not prove provider or MCP health. External infrastructure must use the readiness endpoint when deciding traffic/cutover. No changes to the external deployment repository or VPS were made. Its current compose healthcheck overrides, reverse-proxy rules, Docker image labels and actual database state remain unverified.
 
@@ -61,6 +61,35 @@ The actual pinned Studio worker source was verified at acca2e546cdae3c4d9c3a4c85
 4. Approval authority key remains private in Studio. Rooshak gets only the RSA public PEM and matching key ID via ContentIntegration__ApprovalAuthorities__<client>__PublicKeyPem / __KeyId. Enable ContentIntegration__DelegatedApprovalEnabled and __PublishEnabled only after independent staging review and explicit authorization for synthetic publication. Verify matching URL and signature policy, draft remains inactive before approval, exactly one publication/receipt after approval, public readback and reconciliation by original operation key after uncertain response. No real article published by R-MCP-11.
 5. For Customer OAuth/checkout, separately configure consent origin, frontend server-only secrets, exact redirect, and human approval/expiry settings as documented in CUSTOMER-OAUTH.md, CUSTOMER-CHECKOUT-APPROVAL.md, MANAGED-PAYMENT.md. Keep cart writes, checkout commit and payment starts off until their additional gates below pass. No commercial MCP desktop client certification; see CLIENT-COMPATIBILITY.md.
 
+## R-MCP-ALIGN-01 — controlled Production configuration (not an activation runbook authorization)
+
+Compared Rooshak base `34f87eda43b4cd99e01d4d9390184cfe0167aed3` with [Luca master `68da93a3ecef22eadcab4208d7441670b53528ba`](https://github.com/hamidrezafallahi/luca-dev/tree/68da93a3ecef22eadcab4208d7441670b53528ba) and its reference baseline. Both host registrations now require Development/Staging or explicit Production opt-in. Custom environments remain rejected. The opt-in alone maps no resources and does not enable OAuth or any write. Restart is required for startup flags; do not treat config reload as activation or revocation. No domain, migration, payment or tool-schema changes. Existing release/deployment workflow is unchanged.
+
+For a future owner-authorized Studio connection, first perform the isolated staging handoff above, then approve release/ingress/database readiness separately. In Production keep ASPNETCORE_ENVIRONMENT=Production and explicitly set the following only in operator-managed runtime configuration (never commit credentials):
+
+```dotenv
+AgentInterface__ProductionEnabled=true
+ServiceIdentity__Enabled=true
+AgentInterface__ServiceEnabled=true
+AgentInterface__Enabled=false
+AgentInterface__CustomerEnabled=false
+ContentIntegration__Enabled=true
+ContentIntegration__PublishEnabled=false
+ContentIntegration__DelegatedApprovalEnabled=false
+SeoMcp__Enabled=false
+AdminMcp__Enabled=false
+ServiceIdentity__Issuer=https://<canonical-api-origin>/api/service-identity/
+ServiceIdentity__WorkloadMcpClients__<client>=true
+ContentIntegration__PublicBaseUrl=https://<canonical-storefront-origin>/
+ContentIntegration__Authors__<client>=<active-author-id>
+```
+
+Inject the separate identity DB connection and distinct current RSA PFX signing/encryption paths/passwords as secrets. Provision the confidential client through the existing CLI with exact `/mcp/service` resource and `articles.read` initially; add `articles.draft.write` and `articles.publish` only after review. Studio must use the exact HTTPS resource, issuer metadata `/.well-known/oauth-authorization-server/api/service-identity/`, token endpoint `/api/service-identity/token`, `content-article-mcp-v1`, `content-article-v2`, and its per-site secret vault. Read-only onboarding is not a successful write-profile acceptance. For the frozen four-tool writer profile, provision all three article scopes, verify its exact discovery, install only the matching RSA public approval key and KeyId in Rooshak, and enable Publish/DelegatedApproval only under separate owner approval. Keep the private key in Studio; no REST fallback. Validate signed destination/revision and reconcile by original operation key. Do not configure SEO/admin scopes on the Studio client. The customer cart write, checkout approval/commit/expiry and managed payment start/reconciliation flags remain independently default-off; the payment adapter remains sandbox-only. Preserve existing outstanding-operation reconciliation procedures when disabling a previously used profile.
+
+Optional Luca differences are not adoption requirements: extended owned article reads/revisions/publication lifecycle are not implemented as the Luca extension profile (Rooshak frozen Studio remains four tools); bounded media/tag assets are not in Rooshak v1; analytics summary requires a real telemetry source (current SEO explicitly reports not_supported); Luca `clear_my_cart` human-confirmation flow is not a required Rooshak cart tool. Defer these unless a real consumer needs a separately reviewed contract. Do not equalize tool counts or remove Rooshak checkout/payment capabilities.
+
+Acceptance for this change requires the existing Production-disabled Docker guard, isolated public SDK discovery and transport denial with explicit opt-in, real protected OAuth/SDK on disposable PostgreSQL using temporary distinct certificates, and existing relevant CI. No local or live execution is implied by these authored checks; record exact-head PR CI separately.
+
 ## Open release gates and exclusions
 
 | Gate | State / required evidence |
@@ -71,7 +100,7 @@ The actual pinned Studio worker source was verified at acca2e546cdae3c4d9c3a4c85
 | Browser consent/checkout/callback | Real browser session, cookie/CSRF/origin/redirect and user flow still unverified in deployed staging |
 | Financial provider | Existing sandbox-only adapter requires actual merchant sandbox connectivity and amount/currency/limits, provider inquiry for unknown authority, exact settlement and expiry/fulfillment integration. No production merchant enablement |
 | Legacy REST ownership and mixed writers | Existing documented address/cart/order/item/payment authorization and mixed legacy price/stock/checkout concurrency findings require separate remediation and validation before real customer mutations. No claim of whole-site security |
-| Production MCP activation | Explicitly blocked by environment guard; requires separate owner-approved release design and operational acceptance; not solved by setting flags |
+| Production MCP activation | Code permits explicit operator opt-in after R-MCP-ALIGN-01; default remains blocked. Requires owner-approved release, operational acceptance and scoped configuration; no actual activation authorized |
 | Analytics, sensitive admin writes, article replacement/media | Deliberate capability exclusions, not silently implemented; no telemetry source, approval/concurrency or compatible media/revision contract |
 
 Review surviving tests, migrations, docs and fixtures as maintained regression assets. Recursive tracked tree audit found no TRX, build output, private-key files or temporary log artifacts. Existing seed SQL exists in backend and database directories; not removed because runtime Dockerfile copies backend seeds for the existing admin feature and the other directory is used by existing seed scripts. Do not run these during release. Python cache ignored; tests excluded from backend Docker context without deleting test source. Existing historical progress docs contain authored/pending entries; latest append-only evidence and this release document supersede historical status, not the underlying gates.

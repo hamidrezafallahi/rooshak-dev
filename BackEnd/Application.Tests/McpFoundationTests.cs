@@ -38,20 +38,28 @@ public class McpFoundationTests
         return b;
     }
 
-    [Fact]
-    public async Task Disabled_pilot_has_no_route()
+    [Theory]
+    [InlineData(Environments.Development, false)]
+    [InlineData(Environments.Production, false)]
+    [InlineData(Environments.Production, true)]
+    public async Task Disabled_pilot_has_no_route(string environment, bool productionOptIn)
     {
-        var b = Builder(Environments.Development, false);
+        var b = Builder(environment, false);
+        b.Configuration["AgentInterface:ProductionEnabled"] = productionOptIn.ToString();
         Assert.False(AgentInterfaceHosting.AddPilot(b.Services, b.Configuration, b.Environment));
         await using var app = b.Build();
         await app.StartAsync();
         Assert.Equal(HttpStatusCode.NotFound, (await app.GetTestClient().GetAsync("/mcp")).StatusCode);
     }
 
-    [Fact]
-    public void Production_enablement_is_rejected()
+    [Theory]
+    [InlineData(Environments.Production, null)]
+    [InlineData(Environments.Production, "false")]
+    [InlineData("Custom", "true")]
+    public void Activation_without_production_opt_in_or_in_custom_environment_is_rejected(string environment, string? optIn)
     {
-        var b = Builder(Environments.Production, true);
+        var b = Builder(environment, true);
+        if (optIn is not null) b.Configuration["AgentInterface:ProductionEnabled"] = optIn;
         Assert.Throws<InvalidOperationException>(() => AgentInterfaceHosting.AddPilot(b.Services, b.Configuration, b.Environment));
     }
 
@@ -65,10 +73,13 @@ public class McpFoundationTests
         Assert.Throws<InvalidOperationException>(() => AgentInterfaceHosting.AddPilot(b.Services, b.Configuration, b.Environment));
     }
 
-    [Fact]
-    public async Task Guard_rejects_wrong_host_http_browser_origin_and_protected_paths()
+    [Theory]
+    [InlineData(Environments.Staging)]
+    [InlineData(Environments.Production)]
+    public async Task Guard_rejects_wrong_host_http_browser_origin_and_protected_paths(string environment)
     {
-        var b = Builder(Environments.Staging, true);
+        var b = Builder(environment, true);
+        b.Configuration["AgentInterface:ProductionEnabled"] = (environment == Environments.Production).ToString();
         Assert.True(AgentInterfaceHosting.AddPilot(b.Services, b.Configuration, b.Environment));
         await using var app = b.Build();
         AgentInterfaceHosting.UseTransportGuard(app);
@@ -88,10 +99,13 @@ public class McpFoundationTests
         Assert.Equal(HttpStatusCode.RequestEntityTooLarge, (await client.PostAsync("/mcp", payload)).StatusCode);
     }
 
-    [Fact]
-    public async Task Sdk_discovery_and_invocation_expose_only_public_read_tools()
+    [Theory]
+    [InlineData(Environments.Staging)]
+    [InlineData(Environments.Production)]
+    public async Task Sdk_discovery_and_invocation_expose_only_public_read_tools(string environment)
     {
-        var b = Builder(Environments.Staging, true);
+        var b = Builder(environment, true);
+        b.Configuration["AgentInterface:ProductionEnabled"] = (environment == Environments.Production).ToString();
         var databaseName = Guid.NewGuid().ToString();
         b.Services.AddDbContext<AppDbContext>(o => o.UseInMemoryDatabase(databaseName));
         b.Services.AddScoped<IProductRepository, ProductRepository>();

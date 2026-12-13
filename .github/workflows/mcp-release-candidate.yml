@@ -54,7 +54,7 @@ jobs:
             -e Jwt__Key=disposable-release-fixture-signing-key-not-for-production-123456789 \
             -e Jwt__Issuer=release-ci -e Jwt__Audience=release-ci \
             -e Seed__AdminPassword= -e ContentAutomation__ServiceAccountPassword= \
-            -e ServiceIdentity__Enabled=false -e AgentInterface__Enabled=false \
+            -e AgentInterface__ProductionEnabled=false -e ServiceIdentity__Enabled=false -e AgentInterface__Enabled=false \
             -e AgentInterface__ServiceEnabled=false -e AgentInterface__CustomerEnabled=false \
             -e AgentInterface__CartWritesEnabled=false -e AgentInterface__CheckoutApprovalsEnabled=false \
             -e AgentInterface__CheckoutCommitEnabled=false -e AgentInterface__CheckoutReservationExpiryEnabled=false \
@@ -103,7 +103,7 @@ jobs:
           docker run -d --name rooshak-release-rejected --network rooshak-release-ci \
             -e ASPNETCORE_ENVIRONMENT=Production \
             -e Jwt__Key=disposable-release-fixture-signing-key-not-for-production-123456789 \
-            -e AgentInterface__Enabled=true -e AgentInterface__PublicOrigin=https://rooshak.example.invalid/ \
+            -e AgentInterface__ProductionEnabled=false -e AgentInterface__Enabled=true -e AgentInterface__PublicOrigin=https://rooshak.example.invalid/ \
             rooshak-api:release-ci
           for i in $(seq 1 30); do
             if [ "$(docker inspect --format '{{.State.Running}}' rooshak-release-rejected)" = false ]; then break; fi
@@ -111,7 +111,7 @@ jobs:
           done
           test "$(docker inspect --format '{{.State.Running}}' rooshak-release-rejected)" = false
           test "$(docker inspect --format '{{.State.ExitCode}}' rooshak-release-rejected)" != 0
-          docker logs rooshak-release-rejected 2>&1 | grep -F 'MCP pilot is restricted to Development or Staging.'
+          docker logs rooshak-release-rejected 2>&1 | grep -F 'Agent interface requires Development/Staging or explicit Production activation.'
       - uses: actions/upload-artifact@v4
         if: always()
         with:

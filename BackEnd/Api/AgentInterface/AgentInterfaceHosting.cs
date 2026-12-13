@@ -25,8 +25,10 @@ public static class AgentInterfaceHosting
         if (config.GetValue<bool>("ContentIntegration:Enabled") && !serviceEnabled)
             throw new InvalidOperationException("Content integration requires protected service MCP.");
         if (!publicEnabled && !serviceEnabled && !customerEnabled) return false;
-        if (!env.IsDevelopment() && !env.IsStaging())
-            throw new InvalidOperationException("MCP pilot is restricted to Development or Staging.");
+        // Production requires an independent operator opt-in; custom environments stay unsupported.
+        if (!env.IsDevelopment() && !env.IsStaging() &&
+            !(env.IsProduction() && config.GetValue<bool>("AgentInterface:ProductionEnabled")))
+            throw new InvalidOperationException("Agent interface requires Development/Staging or explicit Production activation.");
         if (publicEnabled) _ = ExpectedOrigin(config);
         if (serviceEnabled && !config.GetValue<bool>("ServiceIdentity:Enabled"))
             throw new InvalidOperationException("Workload MCP requires service identity.");
