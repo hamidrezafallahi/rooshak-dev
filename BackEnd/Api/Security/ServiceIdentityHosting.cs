@@ -1,0 +1,156 @@
+using System.Security.Claims;
+using System.Security.Cryptography.X509Certificates;
+using Microsoft.AspNetCore;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.IdentityModel.Tokens;
+using Npgsql;
+using OnlineShop.Infrastructure.Persistence;
+using OpenIddict.Abstractions;
+using OpenIddict.Server.AspNetCore;
+using static OpenIddict.Abstractions.OpenIddictConstants;
+
+namespace Api.Security;
+
+public static class ServiceIdentityHosting
+{
+    public const string TokenPath = "/api/service-identity/token";
+    public const string McpPath = "/mcp/service";
+    public const string MetadataPath = "/.well-known/oauth-protected-resource/mcp/service";
+
+    public static Uri Issuer(IConfiguration configuration)
+    {
+        if (!Uri.TryCreate(configuration["ServiceIdentity:Issuer"], UriKind.Absolute, out var issuer) ||
+            issuer.Scheme != Uri.UriSchemeHttps || issuer.AbsolutePath != "/api/service-identity/" ||
+            issuer.UserInfo.Length != 0 || issuer.Query.Length != 0 || issuer.Fragment.Length != 0 ||
+            issuer.AbsoluteUri != configuration["ServiceIdentity:Issuer"])
+            throw new InvalidOperationException("Configure a canonical HTTPS issuer ending in /api/service-identity/.");
+        return issuer;
+    }
+    public static string Resource(IConfiguration configuration) => Issuer(configuration).GetLeftPart(UriPartial.Authority) + McpPath;
+    public static bool IsAllowedClient(IConfiguration configuration, string id) =>
+        configuration.GetValue<bool>("AgentInterface:ServiceEnabled") &&
+        configuration.GetValue<bool>("ServiceIdentity:WorkloadMcpClients:" + id);
+
+    public static bool AddServiceIdentity(this IServiceCollection services, IConfiguration configuration, IWebHostEnvironment environment)
+    {
+        if (!configuration.GetValue<bool>("ServiceIdentity:Enabled"))
+        {
+            if (configuration.GetValue<bool>("AgentInterface:ServiceEnabled"))
+                throw new InvalidOperationException("Workload MCP requires service identity.");
+            return false;
+        }
+        if (!environment.IsDevelopment() && !environment.IsStaging())
+            throw new InvalidOperationException("Service identity is restricted to Development/Staging.");
+        var connection = configuration.GetConnectionString("ServiceIdentity");
+        if (string.IsNullOrWhiteSpace(connection))
+            throw new InvalidOperationException("A dedicated ServiceIdentity connection string is required.");
+        var identityDb = new NpgsqlConnectionStringBuilder(connection);
+        var shopConnection = configuration.GetConnectionString("DefaultConnection");
+        if (string.IsNullOrWhiteSpace(identityDb.Database) ||
+            (!string.IsNullOrWhiteSpace(shopConnection) &&
+             string.Equals(identityDb.Database, new NpgsqlConnectionStringBuilder(shopConnection).Database, StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidOperationException("Service identity must use a separate database.");
+        var issuer = Issuer(configuration);
+        var resource = Resource(configuration);
+        X509Certificate2? signing = null, encryption = null;
+        if (!environment.IsDevelopment())
+        {
+            signing = LoadCertificate(configuration, "Signing");
+            encryption = LoadCertificate(configuration, "Encryption");
+            if (signing.Thumbprint == encryption.Thumbprint)
+                throw new InvalidOperationException("Signing and encryption certificates must differ.");
+        }
+        services.AddDbContext<ServiceIdentityDbContext>(options => ServiceIdentityDbContext.Configure(options, connection));
+        services.AddOpenIddict().AddCore(options =>
+        {
+            options.UseEntityFrameworkCore().UseDbContext<ServiceIdentityDbContext>();
+            options.DisableEntityCaching();
+        }).AddServer(options =>
+        {
+            options.SetIssuer(issuer);
+            options.SetTokenEndpointUris(new Uri(issuer, "token"));
+            options.SetConfigurationEndpointUris(new Uri(issuer, ".well-known/openid-configuration"),
+                new Uri(issuer.GetLeftPart(UriPartial.Authority) + "/.well-known/oauth-authorization-server/api/service-identity/"));
+            options.SetJsonWebKeySetEndpointUris(new Uri(issuer, "jwks"));
+            options.AllowClientCredentialsFlow();
+            options.RegisterResources(resource);
+            options.RegisterScopes(ServiceIdentityPolicies.Scopes);
+            options.SetAccessTokenLifetime(TimeSpan.FromMinutes(5));
+            if (environment.IsDevelopment()) options.AddEphemeralEncryptionKey().AddEphemeralSigningKey();
+            else options.AddSigningCertificate(signing!).AddEncryptionCertificate(encryption!);
+            options.UseAspNetCore().EnableTokenEndpointPassthrough();
+        }).AddValidation(options =>
+        {
+            options.UseLocalServer();
+            options.AddAudiences(resource);
+            options.EnableTokenEntryValidation();
+            options.UseAspNetCore();
+        });
+        services.AddScoped<IAuthorizationHandler, ServiceScopeHandler>();
+        services.AddAuthorization(options =>
+        {
+            ServiceIdentityPolicies.AddPolicy(options, ServiceIdentityPolicies.ReadPolicy, ServiceIdentityPolicies.ReadScope);
+            ServiceIdentityPolicies.AddPolicy(options, ServiceIdentityPolicies.DraftPolicy, ServiceIdentityPolicies.DraftScope);
+            ServiceIdentityPolicies.AddPolicy(options, ServiceIdentityPolicies.PublishPolicy, ServiceIdentityPolicies.PublishScope);
+        });
+        return true;
+    }
+
+    private static X509Certificate2 LoadCertificate(IConfiguration configuration, string name)
+    {
+        var path = configuration[$"ServiceIdentity:{name}CertificatePath"];
+        if (string.IsNullOrWhiteSpace(path)) throw new InvalidOperationException($"{name} certificate path is required.");
+        var certificate = X509CertificateLoader.LoadPkcs12FromFile(path, configuration[$"ServiceIdentity:{name}CertificatePassword"], X509KeyStorageFlags.EphemeralKeySet);
+        using var key = certificate.GetRSAPrivateKey();
+        var now = DateTime.UtcNow;
+        if (key is null || key.KeySize < 2048 || certificate.NotBefore.ToUniversalTime() > now || certificate.NotAfter.ToUniversalTime() <= now)
+        {
+            certificate.Dispose();
+            throw new InvalidOperationException($"{name} certificate must have a current RSA private key of at least 2048 bits.");
+        }
+        return certificate;
+    }
+
+    public static void MapServiceIdentityEndpoints(this WebApplication app) =>
+        app.MapPost(TokenPath, IssueToken).AllowAnonymous();
+
+    private static IResult Deny(string error) => Results.Forbid(new AuthenticationProperties(new Dictionary<string, string?>
+    {
+        [OpenIddictServerAspNetCoreConstants.Properties.Error] = error
+    }), new[] { OpenIddictServerAspNetCoreDefaults.AuthenticationScheme });
+
+    private static async Task<IResult> IssueToken(HttpContext context)
+    {
+        var request = context.GetOpenIddictServerRequest();
+        if (request is null) return Results.NotFound();
+        var scopes = request.GetScopes();
+        if (!request.IsClientCredentialsGrantType() || string.IsNullOrWhiteSpace(request.ClientId) ||
+            !ServiceClientProvisioning.ValidId(request.ClientId) || scopes.IsEmpty ||
+            scopes.Any(s => !ServiceIdentityPolicies.IsKnownScope(s)))
+            return Deny(OpenIddictConstants.Errors.InvalidScope);
+        var config = context.RequestServices.GetRequiredService<IConfiguration>();
+        var resource = Resource(config);
+        var manager = context.RequestServices.GetRequiredService<IOpenIddictApplicationManager>();
+        var client = await manager.FindByClientIdAsync(request.ClientId, context.RequestAborted);
+        if (!IsAllowedClient(config, request.ClientId) || client is null ||
+            !request.GetResources().SequenceEqual(new[] { resource }, StringComparer.Ordinal) ||
+            !await manager.HasPermissionAsync(client, Permissions.Prefixes.Resource + resource, context.RequestAborted))
+            return Deny("invalid_target");
+        var identity = new ClaimsIdentity(TokenValidationParameters.DefaultAuthenticationType);
+        identity.SetClaim(Claims.Subject, request.ClientId);
+        identity.SetScopes(scopes);
+        identity.SetResources(resource);
+        return Results.SignIn(new ClaimsPrincipal(identity), authenticationScheme: OpenIddictServerAspNetCoreDefaults.AuthenticationScheme);
+    }
+
+    public static async Task RunProvisioningAsync(WebApplication app, string operation)
+    {
+        await using var scope = app.Services.CreateAsyncScope();
+        await ServiceClientProvisioning.RunAsync(operation, app.Configuration,
+            scope.ServiceProvider.GetRequiredService<IOpenIddictApplicationManager>(),
+            scope.ServiceProvider.GetRequiredService<IOpenIddictTokenManager>(),
+            scope.ServiceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("ServiceIdentity"));
+    }
+}
