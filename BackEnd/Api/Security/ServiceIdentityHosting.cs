@@ -125,13 +125,24 @@ public static class ServiceIdentityHosting
     {
         var request = context.GetOpenIddictServerRequest();
         if (request is null) return Results.NotFound();
+        // OpenIddict can normalize/infer resources for a registered client. Our MCP
+        // contract requires the caller to explicitly send exactly one resource in
+        // the original form, not merely obtain the correct effective audience.
+        // OpenIddict has already authenticated the client before passthrough.
+        if (!context.Request.HasFormContentType) return Deny("invalid_target");
+        var form = await context.Request.ReadFormAsync(context.RequestAborted);
+        var config = context.RequestServices.GetRequiredService<IConfiguration>();
+        var resource = Resource(config);
+        if (!form.TryGetValue("resource", out var rawResources) || rawResources.Count != 1 ||
+            !string.Equals(rawResources[0], resource, StringComparison.Ordinal))
+            return Deny("invalid_target");
         var scopes = request.GetScopes();
-        if (!request.IsClientCredentialsGrantType() || string.IsNullOrWhiteSpace(request.ClientId) ||
+        if (!form.TryGetValue("scope", out var rawScopes) || rawScopes.Count != 1 ||
+            string.IsNullOrWhiteSpace(rawScopes[0]) ||
+            !request.IsClientCredentialsGrantType() || string.IsNullOrWhiteSpace(request.ClientId) ||
             !ServiceClientProvisioning.ValidId(request.ClientId) || scopes.IsEmpty ||
             scopes.Any(s => !ServiceIdentityPolicies.IsKnownScope(s)))
             return Deny(OpenIddictConstants.Errors.InvalidScope);
-        var config = context.RequestServices.GetRequiredService<IConfiguration>();
-        var resource = Resource(config);
         var manager = context.RequestServices.GetRequiredService<IOpenIddictApplicationManager>();
         var client = await manager.FindByClientIdAsync(request.ClientId, context.RequestAborted);
         if (!IsAllowedClient(config, request.ClientId) || client is null ||

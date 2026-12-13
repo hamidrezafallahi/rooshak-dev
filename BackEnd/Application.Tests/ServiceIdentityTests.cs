@@ -168,6 +168,17 @@ public sealed class ServiceIdentityTests
         Assert.False(noResource.IsSuccessStatusCode);
         using var wrongResource = await Exchange(secret, "https://localhost/mcp/customer");
         Assert.False(wrongResource.IsSuccessStatusCode);
+        using var emptyResource = await Exchange(secret, "");
+        Assert.False(emptyResource.IsSuccessStatusCode);
+        // Repeated indicators must not be normalized into a single accepted target.
+        using var repeatedResource = await http.PostAsync(ServiceIdentityHosting.TokenPath,
+            new FormUrlEncodedContent(new KeyValuePair<string, string>[]
+            {
+                new("grant_type", "client_credentials"), new("client_id", id),
+                new("client_secret", secret), new("scope", ServiceIdentityPolicies.ReadScope),
+                new("resource", resource), new("resource", resource)
+            }));
+        Assert.False(repeatedResource.IsSuccessStatusCode);
         using var wrongSecret = await Exchange("wrong", resource);
         Assert.False(wrongSecret.IsSuccessStatusCode);
         using var noScope = await Exchange(secret, resource, null);
