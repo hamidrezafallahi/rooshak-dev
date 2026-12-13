@@ -194,8 +194,10 @@ public class Program
             });
         });
 
+        var mcpEnabled = global::Api.AgentInterface.AgentInterfaceHosting.AddPilot(builder.Services, builder.Configuration, builder.Environment);
         var app = builder.Build();
         app.UseForwardedHeaders();
+        if (mcpEnabled) global::Api.AgentInterface.AgentInterfaceHosting.UseTransportGuard(app);
 
         var swaggerEnabled = app.Environment.IsDevelopment() ||
             builder.Configuration.GetValue<bool>("Swagger:Enabled");
@@ -243,6 +245,7 @@ public class Program
         {
             // Hangfire dashboard unavailable if database not configured
         }
+        if (mcpEnabled) global::Api.AgentInterface.AgentInterfaceHosting.MapPilot(app);
         app.MapHealthChecks("/health");
         app.MapControllers();
         app.Run();

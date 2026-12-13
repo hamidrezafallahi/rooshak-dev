@@ -228,12 +228,7 @@ public class ProductQueryHandler(IProductRepository _repo,
             .FirstOrDefault()
             ?? activeOffers.OrderBy(po => po.GetFinalPrice(now)).FirstOrDefault();
 
-        var activeDiscount = bestOffer?.Discounts
-            .Where(d => d.Discount != null && !d.IsDeleted && d.IsActive)
-            .Select(d => d.Discount)
-            .Where(d => !d.IsDeleted && d.IsActive && d.StartDate <= now && d.EndDate >= now)
-            .OrderByDescending(d => d.Priority)
-            .FirstOrDefault();
+        var activeDiscount = bestOffer?.GetActiveDiscount(now);
 
         var totalInventory = activeOffers.Sum(po => po.Inventory);
 
@@ -491,15 +486,9 @@ public class ProductQueryHandler(IProductRepository _repo,
                 BestOfferId = bestOffer.Id,
                 Price = bestOffer.BasePrice,
                 FinalPrice = bestOffer.GetFinalPrice(now),
-                DiscountIsPercent = bestOffer.Discounts
-                    .Select(d => d.Discount).OrderByDescending(d => d.Priority)
-            .FirstOrDefault(d =>
-                !d.IsDeleted && d.IsActive && d.StartDate <= now && d.EndDate >= now)?.IsPercent,
+                DiscountIsPercent = bestOffer.GetActiveDiscount(now)?.IsPercent,
                 
-                DiscountAmount = bestOffer.Discounts
-                   .Select(d => d.Discount).OrderByDescending(d => d.Priority)
-            .FirstOrDefault(d =>
-                !d.IsDeleted && d.IsActive && d.StartDate <= now && d.EndDate >= now)?.Amount,
+                DiscountAmount = bestOffer.GetActiveDiscount(now)?.Amount,
                 MainImage = p.Images
                     .Where(i => !i.IsDeleted && i.IsMain)
                     .Select(i => i.ImageUrl.TrimStart('/'))

@@ -93,14 +93,16 @@ public class ProductOffers : BaseEntity
         VariantValue = value;
     }
 
+    public Discount? GetActiveDiscount(DateTime now) => Discounts
+        .Where(d => d.IsActive && !d.IsDeleted && d.Discount != null)
+        .Select(d => d.Discount)
+        .Where(d => d.IsActive && !d.IsDeleted && d.StartDate <= now && d.EndDate >= now)
+        .OrderByDescending(d => d.Priority).ThenBy(d => d.Id)
+        .FirstOrDefault();
+
     public decimal GetFinalPrice(DateTime now)
     {
-        var discount = Discounts
-            .Where(d => d.Discount != null)
-            .Select(d => d.Discount)
-            .Where(d => !d.IsDeleted && d.StartDate <= now && d.EndDate >= now)
-            .OrderByDescending(d => d.Priority)
-            .FirstOrDefault();
+        var discount = GetActiveDiscount(now);
 
         if (discount == null)
             return BasePrice;
