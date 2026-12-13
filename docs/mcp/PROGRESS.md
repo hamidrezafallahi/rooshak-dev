@@ -32,3 +32,5 @@
 08: 07D actual cross-runtime CI green at f4d83890ee33e8b300ece1722d2fa9382c547e0b (49101017809 and three existing checks), PR #17 observed merged. 08 read-only SEO profile and independent scope authored, existing SeoOpsService reused, no traffic source proven. Exact-head CI pending. Next 09 after acceptance.
 
 09: 08 CI accepted 49102238983/49102238951/49102238896/49102238903 on 9916415d6ac5ec7888531c28c8679826635fdca8. PR #18 open; dependent 09 branch uses that exact head. Five admin read tools authored with independent exact scope/client markers, no writes, no migration. CI pending. See ADMIN-REPORTS.md.
+
+10: verified 09 four green checks on 9cc94f2c698b5d11bf25a248e58f81b5615618d7. #18 merged externally, #19 open. Independent Python raw TLS MCP client and actual PostgreSQL SEO/admin reads added to existing cross-runtime CI. Customer reconnect/current grant checks added. No runtime change or new dependency. CI pending. See CLIENT-COMPATIBILITY.md.
