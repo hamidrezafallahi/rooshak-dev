@@ -1,6 +1,8 @@
 using Api.AgentInterface;
 using Api.Security;
 using Application.Capabilities.Content;
+using Application.Capabilities.Admin;
+using Domain.Entities;
 using Application.Capabilities.PublicDiscovery;
 using OnlineShop.Domain.ValueObjects;
 using Infrastructure.Repository;
@@ -73,6 +75,7 @@ public sealed class RooshakStudioCrossRuntimeTests
         var legacy = "rest-" + Guid.NewGuid().ToString("N");
         var foreign = "foreign-" + Guid.NewGuid().ToString("N");
         var catalogTerm = "wirecatalog-" + Guid.NewGuid().ToString("N");
+        var reports = "reports-" + Guid.NewGuid().ToString("N");
         var secret = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
         using var approvalKey = RSA.Create(2048);
         var approvalPath = Path.Combine(dir, "approval-private.pem");
@@ -84,7 +87,7 @@ public sealed class RooshakStudioCrossRuntimeTests
 
         AppContext.SetSwitch("Npgsql.EnableLegacyTimestampBehavior", true);
         var dbOptions = new DbContextOptionsBuilder<AppDbContext>().UseNpgsql(content).Options;
-        int authorId;
+        int authorId, offerId, discountId;
         await using (var db = new AppDbContext(dbOptions))
         {
             var author = User.Create("Wire Fixture Author", client + "@example.test", "09000000019", "");
@@ -103,6 +106,16 @@ public sealed class RooshakStudioCrossRuntimeTests
             var inactive = Product.Create(catalogTerm + "-inactive", "", category.Id, brand.Id, new ProductDimensions(null, null, null, null), 0);
             inactive.SetActive(false, 0);
             db.Products.AddRange(visible, inactive);
+            await db.SaveChangesAsync();
+            var offer = ProductOffers.Create(visible.Id, author.Id, 1000, 2, 0, "wire-size", "wire-small");
+            var discount = Discount.Create("wire-discount-fixture", 10, true,
+                DateTime.UtcNow.AddDays(-1), DateTime.UtcNow.AddDays(1), 1, 0);
+            db.ProductOffers.Add(offer);
+            db.Discounts.Add(discount);
+            await db.SaveChangesAsync();
+            offerId = offer.Id;
+            discountId = discount.Id;
+            db.Set<ProductOfferDiscount>().Add(ProductOfferDiscount.Create(offerId, discountId, 0));
             await db.SaveChangesAsync();
         }
 
@@ -133,6 +146,12 @@ public sealed class RooshakStudioCrossRuntimeTests
             [$"ContentIntegration:ApprovalAuthorities:{client}:KeyId"] = keyId,
             [$"ContentIntegration:ApprovalAuthorities:{client}:PublicKeyPem"] = approvalKey.ExportSubjectPublicKeyInfoPem()
         });
+        builder.Configuration["SeoMcp:Enabled"] = "true";
+        builder.Configuration["SeoMcp:Clients:" + reports] = "true";
+        builder.Configuration["AdminMcp:Enabled"] = "true";
+        builder.Configuration["ServiceIdentity:WorkloadMcpClients:" + reports] = "true";
+        foreach (var scopeName in ServiceIdentityPolicies.AdminScopes)
+            builder.Configuration["AdminMcp:Clients:" + reports + ":" + scopeName] = "true";
         builder.WebHost.ConfigureKestrel(o => o.Listen(IPAddress.Loopback, 18443, listen =>
         {
             listen.Protocols = HttpProtocols.Http1;
@@ -148,13 +167,17 @@ public sealed class RooshakStudioCrossRuntimeTests
         builder.Services.AddScoped<IShippingMethodRepository, ShippingMethodRepository>();
         builder.Services.AddScoped<IProductOfferRepository, ProductOfferRepository>();
         builder.Services.AddScoped<ISeoSettingRepository, SeoSettingRepository>();
+        builder.Services.AddScoped<IDiscountRepository, DiscountRepository>();
+        builder.Services.AddScoped<IOrderRepository, OrderRepository>();
+        builder.Services.AddSingleton<IHttpClientFactory>(new NoNetwork());
+        builder.Services.AddScoped<ISeoOpsService, SeoOpsService>();
         builder.Services.AddScoped<IBlogContentQualityService>(sp =>
             new BlogContentQualityService(new BlogRepository(sp.GetRequiredService<AppDbContext>())));
         // The fixture hosts the real workload, not unrelated commerce handlers.
         // Keep DI validation enabled; restrict registration to the actual handler under test.
         builder.Services.AddMediatR(o =>
         {
-            o.TypeEvaluator = type => type == typeof(ArticleCapabilityHandler) || type == typeof(PublicDiscoveryHandler) || type == typeof(PublicCommerceDiscoveryHandler);
+            o.TypeEvaluator = type => type == typeof(ArticleCapabilityHandler) || type == typeof(PublicDiscoveryHandler) || type == typeof(PublicCommerceDiscoveryHandler) || type == typeof(AdminReadHandler);
             o.RegisterServicesFromAssemblyContaining<ArticleCapabilityHandler>();
         });
         Assert.True(builder.Services.AddServiceIdentity(builder.Configuration, builder.Environment));
@@ -245,7 +268,39 @@ public sealed class RooshakStudioCrossRuntimeTests
                 // Rooshak has no legacy service REST token: this identifier is deliberately unregistered.
                 await manager.CreateAsync(ServiceClientProvisioning.CreateDescriptor(foreign, secret,
                     [ServiceIdentityPolicies.ReadScope, ServiceIdentityPolicies.DraftScope, ServiceIdentityPolicies.PublishScope], resource));
+                await manager.CreateAsync(ServiceClientProvisioning.CreateDescriptor(reports, secret,
+                    [ServiceIdentityPolicies.SeoScope, ..ServiceIdentityPolicies.AdminScopes], resource));
             }
+
+            // Independent JSON-RPC client runs before Studio; no publication is requested.
+            var probe = new ProcessStartInfo("python3") {
+                WorkingDirectory = dir, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
+            probe.ArgumentList.Add(Required("ROOSHAK_WIRE_CLIENT_SCRIPT"));
+            probe.Environment.Clear();
+            foreach (var name in new[] { "PATH", "HOME", "LANG", "CI" })
+                if (Environment.GetEnvironmentVariable(name) is { } value) probe.Environment[name] = value;
+            probe.Environment["WIRE_CERT"] = Path.Combine(dir, "tls.crt");
+            probe.Environment["WIRE_REPORTS"] = reports;
+            probe.Environment["WIRE_STUDIO"] = client;
+            probe.Environment["WIRE_READER"] = reader;
+            probe.Environment["WIRE_SECRET"] = secret;
+            probe.Environment["WIRE_CATALOG"] = catalogTerm;
+            probe.Environment["WIRE_OFFER"] = offerId.ToString();
+            probe.Environment["WIRE_DISCOUNT"] = discountId.ToString();
+            probe.Environment["WIRE_EVIDENCE"] = Path.Combine(dir, "interop-evidence.json");
+            using (var process = Process.Start(probe) ?? throw new InvalidOperationException("Python wire client did not start."))
+            {
+                var outTask = process.StandardOutput.ReadToEndAsync();
+                var errTask = process.StandardError.ReadToEndAsync();
+                using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+                try { await process.WaitForExitAsync(deadline.Token); }
+                catch { if (!process.HasExited) process.Kill(entireProcessTree: true); throw; }
+                var transcript = (await outTask) + "\n" + (await errTask);
+                Assert.False(transcript.Contains(secret, StringComparison.Ordinal), "Wire probe leaked fixture secret.");
+                Assert.True(process.ExitCode == 0, transcript);
+                Assert.Contains("R-MCP-10 independent wire PASS", transcript);
+            }
+            Assert.True(File.Exists(probe.Environment["WIRE_EVIDENCE"]!));
 
             var start = new ProcessStartInfo("node") {
                 WorkingDirectory = studio, UseShellExecute = false,
@@ -327,6 +382,9 @@ public sealed class RooshakStudioCrossRuntimeTests
             Assert.Equal(e.GetProperty("canonicalHash").GetString(), Convert.ToHexString(SHA256.HashData(canonical)).ToLowerInvariant());
             Assert.Equal(origin + "/fa/blog/" + link.Blog.Slug, e.GetProperty("url").GetString());
             Assert.Equal(0, await verify.Set<ArticleIntegrationLink>().CountAsync(x => x.ClientId == reader || x.ClientId == legacy || x.ClientId == foreign));
+            var stock = await verify.ProductOffers.AsNoTracking().SingleAsync(o => o.Id == offerId);
+            Assert.Equal(1000m, stock.BasePrice);
+            Assert.Equal(2, stock.Inventory);
             Console.WriteLine("T05 cross-runtime DB PASS: 18 drafts, 1 active article, 1 published ledger, identical canonical SHA-256; 5 actual server fault transitions");
         }
         finally
@@ -334,5 +392,9 @@ public sealed class RooshakStudioCrossRuntimeTests
             await app.StopAsync();
             File.Delete(approvalPath);
         }
+    }
+    private sealed class NoNetwork : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => throw new InvalidOperationException("No remote SEO probes in wire fixture.");
     }
 }
