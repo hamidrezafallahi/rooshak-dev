@@ -108,6 +108,8 @@ public static class ServiceIdentityHosting
             ServiceIdentityPolicies.AddPolicy(options, ServiceIdentityPolicies.ReadPolicy, ServiceIdentityPolicies.ReadScope);
             ServiceIdentityPolicies.AddPolicy(options, ServiceIdentityPolicies.DraftPolicy, ServiceIdentityPolicies.DraftScope);
             ServiceIdentityPolicies.AddPolicy(options, ServiceIdentityPolicies.PublishPolicy, ServiceIdentityPolicies.PublishScope);
+            ServiceIdentityPolicies.AddPolicy(options, ServiceIdentityPolicies.SeoPolicy, ServiceIdentityPolicies.SeoScope);
+            ServiceIdentityPolicies.AddPolicy(options, ServiceIdentityPolicies.EntryPolicy, ServiceIdentityPolicies.EntryScope);
         });
         return true;
     }
@@ -162,6 +164,10 @@ public static class ServiceIdentityHosting
             !request.IsClientCredentialsGrantType() || string.IsNullOrWhiteSpace(request.ClientId) ||
             !ServiceClientProvisioning.ValidId(request.ClientId) || scopes.IsEmpty ||
             scopes.Any(s => !ServiceIdentityPolicies.IsKnownScope(s)))
+            return Deny(OpenIddictConstants.Errors.InvalidScope);
+        // SEO is a separate profile/token, never mixed with the frozen Studio article scopes.
+        if (scopes.Contains(ServiceIdentityPolicies.SeoScope) &&
+            (scopes.Length != 1 || !ServiceIdentityPolicies.SeoAllowed(config, request.ClientId)))
             return Deny(OpenIddictConstants.Errors.InvalidScope);
         var manager = context.RequestServices.GetRequiredService<IOpenIddictApplicationManager>();
         var client = await manager.FindByClientIdAsync(request.ClientId, context.RequestAborted);

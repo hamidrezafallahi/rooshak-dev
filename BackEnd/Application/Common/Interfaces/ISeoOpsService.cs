@@ -23,5 +23,6 @@ public interface ISeoOpsService
     Task<SeoInternalLinkSuggestionDto?> SuggestInternalLinksAsync(
         int blogId,
         int take = 8,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        bool publishedOnly = false);
 }
