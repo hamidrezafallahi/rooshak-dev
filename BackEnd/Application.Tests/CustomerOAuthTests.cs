@@ -411,6 +411,37 @@ public sealed class CustomerOAuthTests
         }));
         Assert.False(missingToken.IsSuccessStatusCode);
 
+        // Cart discovery is independent of other read scopes. Write requires both grants plus operator flag.
+        var cartReadToken = await Token(await Code(otherClient, "customer.cart.read", otherHuman), otherClient);
+        var cartWriteOnlyToken = await Token(await Code(otherClient, "customer.cart.write", otherHuman), otherClient);
+        var cartFullToken = await Token(await Code(otherClient, "customer.cart.read customer.cart.write", otherHuman), otherClient);
+        async Task<string[]> CartTools(string bearer)
+        {
+            using var clientHttp = app.GetTestClient();
+            clientHttp.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
+            await using var client = await McpClient.CreateAsync(new HttpClientTransport(new() { Endpoint = new Uri(Resource), Name = "cart-scopes" }, clientHttp));
+            var inventory = await client.ListToolsAsync();
+            foreach (var t in inventory)
+            {
+                var schema = t.ProtocolTool.InputSchema.GetRawText();
+                Assert.DoesNotContain("customerId", schema, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain("userId", schema, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain("unitPrice", schema, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain("cartId", schema, StringComparison.OrdinalIgnoreCase);
+            }
+            return inventory.Select(t => t.Name).Order().ToArray();
+        }
+        var readTools = new[] { "customer_health", "get_my_cart", "preview_cart_total", "validate_cart", "validate_discount_code" };
+        Assert.Equal(readTools, await CartTools(cartReadToken));
+        Assert.Equal(new[] { "customer_health" }, await CartTools(cartWriteOnlyToken));
+        Assert.Equal(readTools, await CartTools(cartFullToken));
+        app.Configuration["AgentInterface:CartWritesEnabled"] = "true";
+        Assert.Equal(readTools, await CartTools(cartReadToken));
+        Assert.Equal(new[] { "customer_health" }, await CartTools(cartWriteOnlyToken));
+        Assert.Equal(new[] { "add_cart_item", "customer_health", "get_my_cart", "preview_cart_total", "remove_cart_item", "update_cart_item", "validate_cart", "validate_discount_code" }, await CartTools(cartFullToken));
+        app.Configuration["AgentInterface:CartWritesEnabled"] = "false";
+        Assert.Equal(readTools, await CartTools(cartFullToken));
+
         // Independent customer subjects and grants. Revoking another customer's grant must fail.
         var secondToken = await Token(await Code(otherClient, Scope, otherHuman), otherClient);
         using var firstList = await HumanRequest(HttpMethod.Get, "/api/customer-oauth/grants", human);

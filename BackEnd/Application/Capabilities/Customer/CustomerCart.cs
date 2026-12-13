@@ -69,8 +69,8 @@ public sealed class CustomerCartHandler(IUserRepository users, ICartRepository c
         // Includes cart/line audit versions and observed live pricing/availability, not wall-clock time.
         var revision = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
         {
-            actor = id, cart = cart?.Id, status = cart?.Status, active = cart?.IsActive, updatedAt = cart?.UpdatedAt,
-            rows = rows.Select(i => new { i.Id, i.ProductId, i.ProductOfferId, i.Quantity, i.UnitPrice, i.IsActive, i.UpdatedAt }),
+            actor = id, cart = cart?.Id, status = cart?.Status, active = cart?.IsActive, updatedAt = cart?.UpdatedAt?.Ticks / 10,
+            rows = rows.Select(i => new { i.Id, i.ProductId, i.ProductOfferId, i.Quantity, i.UnitPrice, i.IsActive, updatedAt = i.UpdatedAt?.Ticks / 10 }),
             lines
         }))).ToLowerInvariant();
         var subtotal = lines.Sum(l => l.BaseUnitPrice * Math.Max(0, l.Quantity));
@@ -83,7 +83,7 @@ public sealed class CustomerCartHandler(IUserRepository users, ICartRepository c
         var snapshot = await Load(r.CustomerId, token);
         if (snapshot == null) return Error("cart_limit_exceeded");
         if (r.Coupon == null) return new(null, snapshot.View);
-        if (r.Coupon.Length is < 1 or > 100 || r.Coupon.Any(char.IsControl) || string.IsNullOrWhiteSpace(r.Coupon))
+        if (r.Coupon.Length is < 1 or > 50 || r.Coupon.Any(char.IsControl) || string.IsNullOrWhiteSpace(r.Coupon))
             return Error("invalid_request");
         var code = r.Coupon.Trim().ToUpperInvariant();
         var now = DateTime.UtcNow;
