@@ -2,6 +2,8 @@ using Application.Capabilities.Customer;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
+using Microsoft.Extensions.DependencyInjection;
+using OnlineShop.Domain.Interfaces;
 using Npgsql;
 using OnlineShop.Domain.Entities;
 using OnlineShop.Domain.ValueObjects;
@@ -526,6 +528,74 @@ public sealed class CustomerCartTests
             Assert.Equal(1, (await db.ProductOffers.SingleAsync(o => o.Id == offerId)).Inventory);
             Assert.Equal("not_due", await new CheckoutReservationExpiry(db, new CustomerCartTransaction(db))
                 .Release(payOrder.OperationId, payOrder.ReservationExpiresUnix!.Value + 1, CancellationToken.None));
+        }
+
+        // Real PostgreSQL with fresh dependency injection scopes and synthetic HTTP only.
+        // Consume the one remaining item already in the new cart.
+        var handoffQuote = (await Quote(newCart.Revision, addressId, shippingId, paymentId)).Quote!;
+        var handoffPending = (await Prepare(new PrepareCheckoutRequest(Guid.NewGuid(), newCart.Revision, handoffQuote.QuoteRevision,
+            addressId, shippingId, paymentId))).Receipt!;
+        var handoffOrder = (await Decide(handoffPending.OperationId, handoffPending.QuoteRevision, true)).Receipt!;
+        var services = new ServiceCollection();
+        services.AddDbContext<AppDbContext>(opts => opts.UseNpgsql(connection));
+        services.AddScoped<ICustomerCartTransaction, CustomerCartTransaction>();
+        services.AddScoped<ICheckoutOperationRepository, CheckoutOperationRepository>();
+        services.AddScoped<IUserRepository, UserRepository>();
+        services.AddScoped<IOrderRepository, OrderRepository>();
+        services.AddScoped<IPaymentRepository, PaymentRepository>();
+        services.AddScoped<IPaymentMethodRepository, PaymentMethodRepository>();
+        services.AddScoped<ManagedCheckoutPayment>();
+        await using var provider = services.BuildServiceProvider();
+        using var handoffStub = new StubGatewayHandler();
+        using var handoffHttp = new HttpClient(handoffStub);
+        var orchestrator = new ManagedPaymentOrchestrator(provider.GetRequiredService<IServiceScopeFactory>(), new ManagedZarinpalGateway(handoffHttp));
+        var sandbox = ManagedZarinpalSettings.Create("sandbox", Guid.NewGuid(), "fixture", new Uri("https://store.example.test/"));
+        var handoffId = handoffOrder.OperationId;
+        var handoffRevision = handoffOrder.QuoteRevision;
+        var sandboxAuthority = "S" + new string('7',35);
+        var view = (await orchestrator.View(firstId, handoffId, sandbox, CancellationToken.None)).View!;
+        Assert.True(view.CanStart);
+        Assert.False(view.CanVerify);
+        Assert.Equal(9610L, view.AmountRial);
+        Assert.Equal("not_found", (await orchestrator.View(secondId, handoffId, sandbox, CancellationToken.None)).Error);
+        Assert.Equal("quote_conflict", (await orchestrator.Start(firstId, handoffId, new string('a',64), sandbox, CancellationToken.None)).Error);
+        Assert.Equal("not_found", (await orchestrator.Start(secondId, handoffId, handoffRevision, sandbox, CancellationToken.None)).Error);
+        Assert.Empty(handoffStub.Calls);
+        handoffStub.Replies.Enqueue((HttpStatusCode.OK, JsonSerializer.Serialize(new { data = new { code = 100, authority = sandboxAuthority }, errors = Array.Empty<object>() })));
+        var handoff = await orchestrator.Start(firstId, handoffId, handoffRevision, sandbox, CancellationToken.None);
+        Assert.Null(handoff.Error);
+        Assert.Equal("awaiting_payment", handoff.Receipt!.State);
+        Assert.Equal(sandbox.StartPay(sandboxAuthority).AbsoluteUri, handoff.PaymentUrl);
+        var resumed = await orchestrator.Start(firstId, handoffId, handoffRevision, sandbox, CancellationToken.None);
+        Assert.Equal(handoff, resumed);
+        Assert.Single(handoffStub.Calls);
+        Assert.True((await orchestrator.View(firstId, handoffId, sandbox, CancellationToken.None)).View!.CanVerify);
+        Assert.Equal("quote_conflict", (await orchestrator.Verify(firstId, handoffId, new string('b',64), sandbox, CancellationToken.None)).Error);
+        Assert.Equal("not_found", (await orchestrator.Verify(secondId, handoffId, handoffRevision, sandbox, CancellationToken.None)).Error);
+        Assert.Single(handoffStub.Calls);
+        handoffStub.Replies.Enqueue((HttpStatusCode.BadGateway, "{}"));
+        var unknown = await orchestrator.Verify(firstId, handoffId, handoffRevision, sandbox, CancellationToken.None);
+        Assert.Equal("unknown", unknown.Receipt!.State);
+        Assert.Null(unknown.PaymentUrl);
+        Assert.Null((await orchestrator.Start(firstId, handoffId, handoffRevision, sandbox, CancellationToken.None)).PaymentUrl);
+        Assert.Equal(2, handoffStub.Calls.Count);
+        handoffStub.Replies.Enqueue((HttpStatusCode.OK, "{\"data\":{\"code\":101,\"ref_id\":234567891},\"errors\":[]}"));
+        var confirmed = await orchestrator.Verify(firstId, handoffId, handoffRevision, sandbox, CancellationToken.None);
+        Assert.Equal("paid", confirmed.Receipt!.State);
+        Assert.Null(confirmed.PaymentUrl);
+        Assert.Equal(confirmed, await orchestrator.Verify(firstId, handoffId, handoffRevision, sandbox, CancellationToken.None));
+        Assert.Equal(3, handoffStub.Calls.Count);
+        using (var json = JsonDocument.Parse(handoffStub.Calls[2].Body))
+        {
+            Assert.Equal(sandboxAuthority, json.RootElement.GetProperty("authority").GetString());
+            Assert.Equal(9610L, json.RootElement.GetProperty("amount").GetInt64());
+        }
+        Assert.Equal("paid", (await Status(handoffId)).Receipt!.State);
+        Assert.Empty(handoffStub.Replies);
+        await using (var db = new AppDbContext(options))
+        {
+            Assert.Equal(0, (await db.ProductOffers.SingleAsync(o => o.Id == offerId)).Inventory);
+            Assert.Single(await db.Set<Payment>().Where(x => x.OrderId == handoffOrder.OrderId).ToListAsync());
         }
     }
 

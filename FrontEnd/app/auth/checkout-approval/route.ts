@@ -57,7 +57,7 @@ async function upstream(cfg: Config, access: string, id: string, body?: URLSearc
 }
 function login() { return html('<p>برای تأیید سفارش ابتدا در تب جداگانه وارد حساب روشاک شوید و این صفحه را دوباره بارگذاری کنید.</p><a href="/fa/register" target="_blank" rel="noopener noreferrer">ورود</a>',401); }
 function receiptPage(r: Receipt) {
-  return html(`<p>وضعیت: <code>${esc(r.state)}</code></p><p>شناسه درخواست: <code>${esc(r.operationId)}</code></p>${r.orderId!=null?`<p>شماره سفارش: ${esc(r.orderId)}</p><p>${r.state==='paid'?'پرداخت سفارش تأیید شده است.':'این ثبت سفارش به معنی پرداخت نیست.'}</p>`:''}<p>مبلغ: ${esc(r.finalPrice)} تومان</p><p><a href="/auth/checkout-approval?id=${esc(r.operationId)}">بررسی مجدد وضعیت</a></p>`);
+  return html(`<p>وضعیت: <code>${esc(r.state)}</code></p><p>شناسه درخواست: <code>${esc(r.operationId)}</code></p>${r.orderId!=null?`<p>شماره سفارش: ${esc(r.orderId)}</p><p>${r.state==='paid'?'پرداخت سفارش تأیید شده است.':'این ثبت سفارش به معنی پرداخت نیست.'}</p>`:''}<p>مبلغ: ${esc(r.finalPrice)} تومان</p>${r.orderId!=null&&["committed","reconcile_required","paid"].includes(r.state)?`<p><a href="/auth/managed-payment?id=${esc(r.operationId)}">پرداخت یا پیگیری نتیجه پرداخت</a></p>`:""}<p><a href="/auth/checkout-approval?id=${esc(r.operationId)}">بررسی مجدد وضعیت</a></p>`);
 }
 export async function GET(req: Request) {
   const cfg = config();

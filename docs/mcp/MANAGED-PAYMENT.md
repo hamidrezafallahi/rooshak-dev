@@ -21,3 +21,42 @@ Wire orchestration with fresh DI scopes around each committed DB phase; network 
 
 ## Tests
 Disposable PostgreSQL tests extend CustomerCartTests with both committed migration DDLs and review SQL, concurrent claim and settlement, owner/merchant/authority isolation, unknown no redispatch, expiry/reconciliation, and exact receipt. Synthetic HttpMessageHandler tests exercise adapter protocol without network. No production or real sandbox call, no browser integration or full historical migration replay; CI pending.
+
+## 06C2 — Human handoff, callback and reconciliation (authored; CI pending)
+
+Implemented the orchestration and browser/API entrypoints described above. No new schema migration. No real network call in tests. No production payment activation; sandbox-only is enforced in code, even when flags are set.
+
+### Staging operator setup
+Set existing customer identity/issuer/consent origin/approval settings as previously documented, apply both checkout migrations, and configure the following *only in isolated synthetic Development/Staging*. API environment variables:
+
+```text
+AgentInterface__ManagedPaymentReconciliationEnabled=false
+AgentInterface__ManagedPaymentStartEnabled=false
+ManagedPayment__Profile=sandbox
+ManagedPayment__MerchantId=<operator-supplied sandbox UUID>
+ManagedPayment__MethodCode=<exact active online PaymentMethod.Code>
+CustomerCheckout__PaymentSecret=<separate random secret at least 32 bytes>
+```
+
+Frontend server runtime (not NEXT_PUBLIC): CUSTOMER_MANAGED_PAYMENT_SECRET must match API PaymentSecret; existing CUSTOMER_OAUTH_ISSUER and CUSTOMER_OAUTH_CONSENT_ORIGIN required. Supply env through deployment configuration, never commit keys. Review `ManagedPaymentEndpoints.Settings` and configure actual sandbox merchant/limits. Enable reconciliation first; enable starts only with checkout approval/commit/expiry flags and after isolated validation. No real production profile supported by these endpoints. Keep CustomerOAuth enabled, reconciliation flag and same sandbox merchant/secret while outstanding attempts exist; pausing starts alone leaves verification available. Do not turn off expiry worker while reservations exist. Rotate secrets coordinated across API and frontend; existing short-lived forms become invalid and can be reloaded.
+
+### Flow
+Human opens order receipt and payment page. GET is read-only and shows exact decimal-string toman and integer rial. Separate explicit signed start POST uses persisted revision. DB phases use independent DI scopes and network outside DB transaction; only winning Begin dispatches one Request. Known reply is persisted with bounded idempotent database-only retry, then fresh read verifies same handoff is still allowed. No re-dispatch after unknown. StartPay URL constructed by fixed sandbox origin, checked again by storefront. Callback ignores Authority/Status and all other untrusted fields, strips query to unique operation UUID and redirects to review. Explicit signed Verify POST loads stored authority and amount, no original OAuth grant needed after committed order; only positive provider response settles. Paid replay does not contact gateway. Verify may be repeated for known authority to recover a missing result; no browser field is proof of payment. No new MCP tools.
+
+### Controlled reconciliation runbook
+When a request is stuck in starting/unknown, or the receipt says reconcile_required, **do not create a replacement attempt or mark paid/failed manually**. Customer can reopen the same receipt and use Verify if an authority is known. Operator should inspect the exact attempt using a restricted read-only shop DB session (example below), compare the original attempt UUID / metadata.order_id, merchant profile, amount and creation time with authenticated provider records. Do not publish identifiers in logs or tickets outside the support channel. If authority was never persisted (crash, timeout, lost response), a provider inquiry is required; this version has no automatic authority adoption, refund, retry, or stock release. If a valid provider reference cannot be recovered (including 101 without ref), retain reservation in reconciliation state and escalate. A dedicated verified recovery path must be reviewed before any repair or release. No arbitrary SQL update is prescribed.
+
+```sql
+BEGIN READ ONLY;
+SELECT "Id", "OrderId", "State", "PaymentState", "PaymentAttemptId",
+       "PaymentId", "GatewayAmount", "GatewayCurrency", "PaymentStartedUnix",
+       ("GatewayAuthority" IS NOT NULL) AS has_authority,
+       ("GatewayReference" IS NOT NULL) AS has_reference
+FROM "CheckoutOperations"
+WHERE "State" = 'reconcile_required' OR "PaymentState" IN ('starting', 'unknown')
+ORDER BY "PaymentStartedUnix" NULLS LAST
+LIMIT 100;
+COMMIT;
+```
+
+Actual sandbox connectivity, reverse proxy, browser CSRF/redirect, merchant-specific constraints and production authorization/mixed legacy writer/managed order fulfillment gates remain pending; positive orchestration uses real disposable PostgreSQL + fake HTTP; actual auth endpoint denial cases use TestServer. CI evidence pending. Next R-MCP-07 Studio integration after CI.
