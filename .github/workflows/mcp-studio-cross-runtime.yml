@@ -4,6 +4,8 @@ on:
     branches: [master]
     paths:
       - 'BackEnd/Api/AgentInterface/**'
+      - 'BackEnd/Api/Program.cs'
+      - 'BackEnd/Api/Health/**'
       - 'BackEnd/Api/Security/ServiceIdentity*'
       - 'BackEnd/Application/Capabilities/Content/**'
       - 'BackEnd/Application/Capabilities/PublicDiscovery/**'

@@ -41,3 +41,19 @@ docker-compose*
 
 # Test
 **/TestResults/
+
+# CI fixtures and nested local output are not part of the production API image.
+Application.Tests/
+**/bin/
+**/obj/
+**/TestResults/
+**/appsettings.*.local.json
+**/connectionStrings.json
+**/.env
+**/.env.*
+**/*.pfx
+**/*.p12
+**/*.pem
+**/*.key
+**/*.cert
+**/secrets/
