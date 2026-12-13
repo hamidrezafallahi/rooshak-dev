@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.RegularExpressions;
 using Application.Common.Interfaces;
+using Application.Capabilities.PublicDiscovery;
 using Application.Dtos;
 using Domain.Interfaces;
 using Microsoft.EntityFrameworkCore;
@@ -211,10 +212,11 @@ public class SeoOpsService(
     public async Task<SeoInternalLinkSuggestionDto?> SuggestInternalLinksAsync(
         int blogId,
         int take = 8,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool publishedOnly = false)
     {
         take = Math.Clamp(take, 1, 20);
-        var blog = await blogRepository.Query(b => b.Id == blogId && !b.IsDeleted)
+        var blog = await blogRepository.Query(b => b.Id == blogId && !b.IsDeleted && (!publishedOnly || b.IsActive))
             .Select(b => new
             {
                 b.Id,
@@ -233,13 +235,17 @@ public class SeoOpsService(
             .ToLowerInvariant();
         var existingLinks = InternalLinkRegex.Matches($"{blog.IntroFa}{blog.ContentFa}{blog.ConclusionFa}").Count;
 
-        var products = await productRepository.Query(p => p.IsActive && !p.IsDeleted)
+        var productQuery = publishedOnly ? PublicDiscoveryRules.VisibleProducts(productRepository)
+            : productRepository.Query(p => p.IsActive && !p.IsDeleted);
+        var products = await productQuery
             .OrderByDescending(p => p.UpdatedAt ?? p.CreatedAt)
             .Take(80)
             .Select(p => new { p.Id, p.Slug, TitleFa = p.Name, Type = "product", PathPrefix = "/fa/products/" })
             .ToListAsync(cancellationToken);
 
-        var categories = await categoryRepository.Query(c => c.IsActive && !c.IsDeleted)
+        var categories = await categoryRepository.Query(c => c.IsActive && !c.IsDeleted &&
+                (!publishedOnly || c.ParentCategoryId == null ||
+                    (c.ParentCategory != null && c.ParentCategory.IsActive && !c.ParentCategory.IsDeleted)))
             .OrderByDescending(c => c.UpdatedAt ?? c.CreatedAt)
             .Take(40)
             .Select(c => new { c.Id, c.Slug, TitleFa = c.PersianName ?? c.EnglishName ?? c.Slug, Type = "category", PathPrefix = "/fa/categories/" })

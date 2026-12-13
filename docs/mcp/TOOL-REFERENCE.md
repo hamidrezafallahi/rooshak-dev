@@ -35,3 +35,5 @@ Offers contain IDs, public seller name/slug, product name/slug, variant, base/fi
 06C2: no new MCP tools or scopes. Human receipt links to storefront payment page; get_checkout_receipt remains safe grant-bound state only, no payment URL/authority/merchant/ref. Managed payment endpoints are human-only and sandbox-only, not MCP. Customer maximum 18/public 14/service 1 unchanged.
 
 07 authored: when content flag enabled, service_identity_health is replaced by content_health, create_article_draft(request), publish_article(request), get_operation_status(request) according to scopes; frozen Studio v1, no other service tools. Maximum authored count 36 (14 public + 18 conditional customer + 4 service). Verify by actual discovery before acceptance; disabled profile retains previous probe. See STUDIO-CONTENT.md for shape.
+
+R-MCP-08 protected SEO profile (pending CI): get_admin_seo_inventory, audit_article_metadata, list_article_refresh_candidates, suggest_article_internal_links. Scope admin.seo.read, independent client/flag; read-only. Aggregate inventory is not traffic analytics. No additional Studio or public tools. See SEO-REPORTS.md for limits and envelope.

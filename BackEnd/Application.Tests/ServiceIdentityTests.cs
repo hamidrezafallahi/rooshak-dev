@@ -1,5 +1,15 @@
 using Api.AgentInterface;
 using Api.Security;
+using Application.Common.Interfaces;
+using Domain.Interfaces;
+using Infrastructure.Repository;
+using Infrastructure.Services;
+using Microsoft.EntityFrameworkCore;
+using OnlineShop.Domain.Entities;
+using OnlineShop.Domain.ValueObjects;
+using OnlineShop.Domain.Interfaces;
+using OnlineShop.Infrastructure.Persistence;
+using OnlineShop.Infrastructure.Repositories;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
@@ -254,5 +264,192 @@ public sealed class ServiceIdentityTests
         Assert.False(revokedExchange.IsSuccessStatusCode);
         using var revokedToken = await Raw(ServiceIdentityHosting.McpPath, rotated);
         Assert.Equal(HttpStatusCode.Unauthorized, revokedToken.StatusCode);
+    }
+
+    [Fact]
+    public async Task Actual_oauth_seo_only_profile_uses_existing_reports_and_preserves_article_boundary()
+    {
+        var connection = Environment.GetEnvironmentVariable("ROOSHAK_IDENTITY_TEST_CONNECTION")
+            ?? throw new InvalidOperationException("Run the isolated identity workflow.");
+        var parsed = new NpgsqlConnectionStringBuilder(connection);
+        Assert.Contains(parsed.Host, new[] { "127.0.0.1", "localhost" });
+        Assert.Equal("rooshak_identity_ci", parsed.Database);
+        const string resource = "https://localhost/mcp/service";
+        var id = "seo-" + Guid.NewGuid().ToString("N");
+        var studio = "studio-" + Guid.NewGuid().ToString("N");
+        var secret = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        var b = Builder();
+        b.Configuration["ConnectionStrings:ServiceIdentity"] = connection;
+        b.Configuration["ContentIntegration:Enabled"] = "true";
+        b.Configuration["SeoMcp:Enabled"] = "true";
+        b.Configuration["SeoMcp:Clients:" + id] = "true";
+        b.Configuration["ServiceIdentity:WorkloadMcpClients:" + id] = "true";
+        b.Configuration["ServiceIdentity:WorkloadMcpClients:" + studio] = "true";
+        b.Services.AddDbContext<AppDbContext>(o => o.UseInMemoryDatabase(id));
+        b.Services.AddScoped<IBlogRepository, BlogRepository>();
+        b.Services.AddScoped<IProductRepository, ProductRepository>();
+        b.Services.AddScoped<IBrandRepository, BrandRepository>();
+        b.Services.AddScoped<ICategoryRepository, CategoryRepository>();
+        b.Services.AddSingleton<IHttpClientFactory>(new NeverNetwork());
+        b.Services.AddScoped<ISeoOpsService, SeoOpsService>();
+        Assert.True(b.Services.AddServiceIdentity(b.Configuration, b.Environment));
+        Assert.True(AgentInterfaceHosting.AddPilot(b.Services, b.Configuration, b.Environment));
+        await using var app = b.Build();
+        AgentInterfaceHosting.UseTransportGuard(app);
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.MapServiceIdentityEndpoints();
+        AgentInterfaceHosting.MapPilot(app);
+        await app.StartAsync();
+
+        int publishedId, privateId;
+        await using (var scope = app.Services.CreateAsyncScope())
+        {
+            var manager = scope.ServiceProvider.GetRequiredService<IOpenIddictApplicationManager>();
+            // Even a persisted mixed grant must not produce a mixed profile token.
+            await manager.CreateAsync(ServiceClientProvisioning.CreateDescriptor(id, secret,
+                [ServiceIdentityPolicies.SeoScope, ServiceIdentityPolicies.ReadScope], resource));
+            await manager.CreateAsync(ServiceClientProvisioning.CreateDescriptor(studio, secret,
+                [ServiceIdentityPolicies.ReadScope, ServiceIdentityPolicies.DraftScope, ServiceIdentityPolicies.PublishScope,
+                 ServiceIdentityPolicies.SeoScope], resource));
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Blog Article(string title, string slug) => Blog.Create(title, "intro",
+                "<p>seo-visible-product seo-hidden-product <a href=\"/fa/blog/example\">link</a></p>",
+                "end", "excerpt", "", "", "", "", "", "", "", "", "", slug, "", 1, 1);
+            var published = Article("Published SEO", "seo-published-fixture");
+            var inactive = Article("Private draft", "seo-private-fixture");
+            inactive.SetActive(false, 1);
+            var deleted = Article("Deleted article", "seo-deleted-fixture");
+            deleted.Delete(1);
+            db.Blogs.AddRange(published, inactive, deleted);
+            db.Entry(published).Property(x => x.CreatedAt).CurrentValue = DateTime.UtcNow.AddDays(-120);
+            var category = Category.Create("seo-category", "", "seo-category", "", false, true, null, 1);
+            var visibleBrand = Brand.Create("seo-visible-brand", "", 1);
+            var hiddenBrand = Brand.Create("seo-hidden-brand", "", 1);
+            hiddenBrand.SetActive(false, 1);
+            db.Categories.Add(category);
+            db.Brands.AddRange(visibleBrand, hiddenBrand);
+            await db.SaveChangesAsync();
+            db.Products.AddRange(
+                Product.Create("seo-visible-product", "", category.Id, visibleBrand.Id, new ProductDimensions(null, null, null, null), 1),
+                Product.Create("seo-hidden-product", "", category.Id, hiddenBrand.Id, new ProductDimensions(null, null, null, null), 1));
+            await db.SaveChangesAsync();
+            publishedId = published.Id;
+            privateId = inactive.Id;
+            // Existing human REST semantics remain available to its trusted caller.
+            var seo = scope.ServiceProvider.GetRequiredService<ISeoOpsService>();
+            Assert.NotNull(await seo.SuggestInternalLinksAsync(privateId));
+        }
+        using var http = app.GetTestClient();
+        http.BaseAddress = new Uri("https://localhost/");
+        async Task<HttpResponseMessage> Exchange(string client, string scopes) =>
+            await http.PostAsync(ServiceIdentityHosting.TokenPath, new FormUrlEncodedContent(new Dictionary<string, string>
+            {
+                ["grant_type"] = "client_credentials", ["client_id"] = client, ["client_secret"] = secret,
+                ["scope"] = scopes, ["resource"] = resource
+            }));
+        async Task<string> Token(string client, string scopes)
+        {
+            using var response = await Exchange(client, scopes);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            return body.RootElement.GetProperty("access_token").GetString()!;
+        }
+        async Task<HttpResponseMessage> Raw(string token, string method = "tools/list", object? parameters = null)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, ServiceIdentityHosting.McpPath);
+            request.Headers.Accept.ParseAdd("application/json, text/event-stream");
+            request.Headers.Add("MCP-Protocol-Version", "2025-11-25");
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            request.Content = new StringContent(JsonSerializer.Serialize(new { jsonrpc = "2.0", id = 1, method, @params = parameters }), Encoding.UTF8, "application/json");
+            return await http.SendAsync(request);
+        }
+        using var mixed = await Exchange(id, ServiceIdentityPolicies.SeoScope + " " + ServiceIdentityPolicies.ReadScope);
+        Assert.False(mixed.IsSuccessStatusCode);
+        using var unauthorizedSeo = await Exchange(studio, ServiceIdentityPolicies.SeoScope);
+        Assert.False(unauthorizedSeo.IsSuccessStatusCode);
+        var studioToken = await Token(studio, "articles.read articles.draft.write articles.publish");
+        using var studioHttp = app.GetTestClient();
+        studioHttp.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", studioToken);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        await using var studioClient = await McpClient.CreateAsync(new HttpClientTransport(new() { Endpoint = new Uri(resource), Name = "studio-fixture" }, studioHttp), cancellationToken: timeout.Token);
+        Assert.Equal(new[] { "content_health", "create_article_draft", "get_operation_status", "publish_article" },
+            (await studioClient.ListToolsAsync(cancellationToken: timeout.Token)).Select(x => x.Name).Order().ToArray());
+        using (var denied = await Raw(studioToken, "tools/call", new { name = "get_admin_seo_inventory", arguments = new { } }))
+        {
+            var body = await denied.Content.ReadAsStringAsync();
+            Assert.True(!denied.IsSuccessStatusCode || body.Contains("error", StringComparison.OrdinalIgnoreCase));
+            Assert.DoesNotContain("stored_seo_inventory", body);
+        }
+        var token = await Token(id, ServiceIdentityPolicies.SeoScope);
+        using var seoHttp = app.GetTestClient();
+        seoHttp.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        await using var client = await McpClient.CreateAsync(new HttpClientTransport(new() { Endpoint = new Uri(resource), Name = "seo-fixture" }, seoHttp), cancellationToken: timeout.Token);
+        var tools = await client.ListToolsAsync(cancellationToken: timeout.Token);
+        Assert.Equal(new[] { "audit_article_metadata", "get_admin_seo_inventory", "list_article_refresh_candidates", "suggest_article_internal_links" },
+            tools.Select(t => t.Name).Order().ToArray());
+        Assert.All(tools, t => Assert.True(t.ProtocolTool.Annotations?.ReadOnlyHint == true));
+        async Task<string> Call(string name, Dictionary<string, object?> args, bool error = false)
+        {
+            var result = await client.CallToolAsync(name, args, cancellationToken: timeout.Token);
+            Assert.Equal(error, result.IsError == true);
+            return JsonSerializer.Serialize(result);
+        }
+        var summary = await Call("get_admin_seo_inventory", new());
+        Assert.Contains("stored_seo_inventory", summary);
+        Assert.Contains("not_supported", summary);
+        Assert.Contains("\"activeBlogs\":1", summary);
+        Assert.Contains("\"inactiveBlogs\":1", summary);
+        Assert.Contains("\"staleBlogCount\":1", summary);
+        Assert.DoesNotContain("seo-private-fixture", summary);
+        Assert.DoesNotContain("recentInactiveDrafts", summary, StringComparison.OrdinalIgnoreCase);
+        var audit = await Call("audit_article_metadata", new());
+        Assert.Contains("seo-published-fixture", audit);
+        Assert.DoesNotContain("seo-private-fixture", audit);
+        Assert.DoesNotContain("seo-deleted-fixture", audit);
+        var refresh = await Call("list_article_refresh_candidates", new());
+        Assert.Contains("seo-published-fixture", refresh);
+        Assert.DoesNotContain("seo-private-fixture", refresh);
+        var links = await Call("suggest_article_internal_links", new() { ["blogId"] = publishedId });
+        Assert.Contains("seo-visible-product", links);
+        Assert.DoesNotContain("seo-hidden-product", links);
+        Assert.Contains("not_found", await Call("suggest_article_internal_links", new() { ["blogId"] = privateId }, true));
+        Assert.Contains("invalid_input", await Call("audit_article_metadata", new() { ["take"] = 31 }, true));
+        Assert.Contains("invalid_input", await Call("list_article_refresh_candidates", new() { ["staleDays"] = 0 }, true));
+        using (var denied = await Raw(token, "tools/call", new { name = "publish_article", arguments = new { } }))
+        {
+            var body = await denied.Content.ReadAsStringAsync();
+            Assert.True(!denied.IsSuccessStatusCode || body.Contains("error", StringComparison.OrdinalIgnoreCase));
+        }
+        b.Configuration["SeoMcp:Enabled"] = "false";
+        using (var disabled = await Raw(token))
+            Assert.Equal(HttpStatusCode.Forbidden, disabled.StatusCode);
+        b.Configuration["SeoMcp:Enabled"] = "true";
+        b.Configuration["SeoMcp:Clients:" + id] = "false";
+        using (var unlisted = await Raw(token))
+            Assert.Equal(HttpStatusCode.Forbidden, unlisted.StatusCode);
+        b.Configuration["SeoMcp:Clients:" + id] = "true";
+        await using (var scope = app.Services.CreateAsyncScope())
+        {
+            var manager = scope.ServiceProvider.GetRequiredService<IOpenIddictApplicationManager>();
+            var existing = (await manager.FindByClientIdAsync(id))!;
+            var descriptor = new OpenIddictApplicationDescriptor();
+            await manager.PopulateAsync(descriptor, existing);
+            Assert.True(descriptor.Permissions.Remove(OpenIddictConstants.Permissions.Prefixes.Scope + ServiceIdentityPolicies.SeoScope));
+            await manager.UpdateAsync(existing, descriptor);
+        }
+        using var revoked = await Raw(token);
+        Assert.Equal(HttpStatusCode.Forbidden, revoked.StatusCode);
+        await using (var scope = app.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.Equal(3, await db.Blogs.IgnoreQueryFilters().CountAsync());
+            Assert.False((await db.Blogs.FindAsync(privateId))!.IsActive);
+        }
+    }
+
+    private sealed class NeverNetwork : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => throw new InvalidOperationException("SEO MCP must not perform remote probes.");
     }
 }

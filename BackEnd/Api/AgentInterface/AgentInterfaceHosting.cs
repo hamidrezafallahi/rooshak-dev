@@ -18,6 +18,8 @@ public static class AgentInterfaceHosting
         var publicEnabled = config.GetValue<bool>("AgentInterface:Enabled");
         var serviceEnabled = config.GetValue<bool>("AgentInterface:ServiceEnabled");
         var customerEnabled = config.GetValue<bool>("AgentInterface:CustomerEnabled");
+        if (config.GetValue<bool>("SeoMcp:Enabled") && !serviceEnabled)
+            throw new InvalidOperationException("SEO MCP requires protected service MCP.");
         if (config.GetValue<bool>("ContentIntegration:Enabled") && !serviceEnabled)
             throw new InvalidOperationException("Content integration requires protected service MCP.");
         if (!publicEnabled && !serviceEnabled && !customerEnabled) return false;
@@ -69,7 +71,9 @@ public static class AgentInterfaceHosting
                 }
                 else if (serviceEnabled && http.Request.Path.Value == ServiceIdentityHosting.McpPath)
                 {
-                    if (http.RequestServices.GetRequiredService<IConfiguration>().GetValue<bool>("ContentIntegration:Enabled"))
+                    if (await WorkloadSeoTools.IsAuthorized(http))
+                        WorkloadSeoTools.AddTools(http, tools);
+                    else if (http.RequestServices.GetRequiredService<IConfiguration>().GetValue<bool>("ContentIntegration:Enabled"))
                         await WorkloadContentTools.AddAuthorizedTools(http, tools);
                     else
                         tools.Add(McpServerTool.Create(typeof(ServiceIdentityTool).GetMethod(nameof(ServiceIdentityTool.Health))!,
@@ -171,7 +175,7 @@ public static class AgentInterfaceHosting
         }
         if (app.Configuration.GetValue<bool>("AgentInterface:ServiceEnabled"))
         {
-            app.MapMcp(ServiceIdentityHosting.McpPath).RequireAuthorization(ServiceIdentityPolicies.ReadPolicy);
+            app.MapMcp(ServiceIdentityHosting.McpPath).RequireAuthorization(ServiceIdentityPolicies.EntryPolicy);
             app.MapGet(ServiceIdentityHosting.MetadataPath, () => Results.Json(new
             {
                 resource = ServiceIdentityHosting.Resource(app.Configuration),
