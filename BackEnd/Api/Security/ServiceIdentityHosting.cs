@@ -110,6 +110,8 @@ public static class ServiceIdentityHosting
             ServiceIdentityPolicies.AddPolicy(options, ServiceIdentityPolicies.PublishPolicy, ServiceIdentityPolicies.PublishScope);
             ServiceIdentityPolicies.AddPolicy(options, ServiceIdentityPolicies.SeoPolicy, ServiceIdentityPolicies.SeoScope);
             ServiceIdentityPolicies.AddPolicy(options, ServiceIdentityPolicies.EntryPolicy, ServiceIdentityPolicies.EntryScope);
+            foreach (var scope in ServiceIdentityPolicies.AdminScopes)
+                ServiceIdentityPolicies.AddPolicy(options, ServiceIdentityPolicies.AdminPolicy(scope), scope);
         });
         return true;
     }
@@ -165,9 +167,9 @@ public static class ServiceIdentityHosting
             !ServiceClientProvisioning.ValidId(request.ClientId) || scopes.IsEmpty ||
             scopes.Any(s => !ServiceIdentityPolicies.IsKnownScope(s)))
             return Deny(OpenIddictConstants.Errors.InvalidScope);
-        // SEO is a separate profile/token, never mixed with the frozen Studio article scopes.
-        if (scopes.Contains(ServiceIdentityPolicies.SeoScope) &&
-            (scopes.Length != 1 || !ServiceIdentityPolicies.SeoAllowed(config, request.ClientId)))
+        // Each administrative report scope is a distinct token/profile, never mixed with Studio or another report.
+        if (scopes.Any(ServiceIdentityPolicies.IsIndependentScope) &&
+            (scopes.Length != 1 || !ServiceIdentityPolicies.IndependentAllowed(config, request.ClientId, scopes[0])))
             return Deny(OpenIddictConstants.Errors.InvalidScope);
         var manager = context.RequestServices.GetRequiredService<IOpenIddictApplicationManager>();
         var client = await manager.FindByClientIdAsync(request.ClientId, context.RequestAborted);
