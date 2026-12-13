@@ -39,6 +39,24 @@ public sealed class CustomerCartTransaction(AppDbContext db) : ICustomerCartTran
         }
     }
 
+    public async Task<T> ReadAsync<T>(Func<CancellationToken, Task<T>> operation, Func<string, T> failure, CancellationToken ct)
+    {
+        if (!db.Database.IsNpgsql()) throw new InvalidOperationException("Checkout requires PostgreSQL transaction semantics.");
+        try
+        {
+            await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+            await db.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY", ct);
+            var result = await operation(ct);
+            await tx.CommitAsync(ct);
+            return result;
+        }
+        catch (Exception ex) when (IsConflict(ex))
+        {
+            db.ChangeTracker.Clear();
+            return failure("checkout_conflict");
+        }
+    }
+
     private static bool IsConflict(Exception ex)
     {
         for (Exception? cause = ex; cause != null; cause = cause.InnerException)

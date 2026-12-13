@@ -22,3 +22,5 @@ R-MCP-03A accepted: exact code HEAD ebb208016e424309a2b06f3513b55716d1a83b6f, al
 03B accepted on ac7ee4fbece372ae880895014840e49fcd23564f (all three CI green), PR #9 observed merged. 04 scoped customer read tools and ownership projections authored, CI pending. Next: R-MCP-05 shopping cart once accepted. Existing legacy REST read ownership findings are separate release blockers; do not activate production MCP before review/remediation.
 
 04 accepted at e30101c65781189a548532606feb47761316b264, three green CI; PR #10 observed merged. 05 implemented bounded cart reads, quote/coupon previews and controlled single-item mutations. Exact-head CI pending. Next R-MCP-06 checkout/transactions after 05 acceptance, first reconcile legacy price/ownership/checkout transaction rules. Production and legacy cross-path concurrency remain gated.
+
+05 accepted at ebf948cb094f2566acf445366219664e785e1aed, all three CI green; PR #11 observed merged. 06 split into 06A checkout quote and explicit read consent, 06B independent human approval + atomic order/reservation, 06C payment initiation/reconciliation. 06A authored, exact CI pending. No new order/payment mutation in 06A.

@@ -7,6 +7,8 @@ using OnlineShop.Infrastructure.Persistence;
 using OnlineShop.Infrastructure.Persistence.Repositories;
 using OnlineShop.Infrastructure.Repositories;
 using Domain.Entities;
+using Infrastructure.Repository;
+using System.Text.Json;
 using Xunit;
 
 namespace Application.Tests;
@@ -25,7 +27,7 @@ public sealed class CustomerCartTests
         Assert.Contains(parsed.Host, new[] { "127.0.0.1", "localhost" });
         Assert.Equal("rooshak_cart_ci", parsed.Database);
         var options = new DbContextOptionsBuilder<AppDbContext>().UseNpgsql(connection).Options;
-        int firstId, secondId, offerId, hiddenOfferId;
+        int firstId, secondId, offerId, hiddenOfferId, addressId, foreignAddressId, inactiveAddressId, shippingId, inactiveShippingId, paymentId, inactivePaymentId;
         await using (var db = new AppDbContext(options))
         {
             // Dedicated disposable shop database; never use the identity or production database.
@@ -42,6 +44,23 @@ public sealed class CustomerCartTests
             db.Users.AddRange(first, secondCustomer);
             await db.SaveChangesAsync();
             firstId = first.Id; secondId = secondCustomer.Id;
+            var ownAddress = UserAddress.Create(firstId, "quote-own", "09000000008", "city", "state", "1234567890", "never-return-address-pii", firstId);
+            var foreignAddress = UserAddress.Create(secondId, "quote-foreign", "09000000008", "city", "state", "1234567890", "foreign-street", secondId);
+            var inactiveAddress = UserAddress.Create(firstId, "quote-inactive", "09000000008", "city", "state", "1234567890", "inactive-street", firstId);
+            inactiveAddress.SetActive(false, firstId);
+            db.Addresses.AddRange(ownAddress, foreignAddress, inactiveAddress);
+            var shippingMethod = ShippingMethod.Create("quote-shipping", "", 2, 50m, false, firstId);
+            var inactiveShipping = ShippingMethod.Create("inactive-shipping", "", 2, 1m, false, firstId);
+            inactiveShipping.SetActive(false, firstId);
+            db.ShippingMethods.AddRange(shippingMethod, inactiveShipping);
+            var paymentMethod = PaymentMethod.Create("quote-payment", "fixture", true, "never-return-gateway-config", 1, firstId);
+            var inactivePayment = PaymentMethod.Create("inactive-payment", "fixture-inactive", false, null, 2, firstId);
+            inactivePayment.Deactivate(firstId);
+            db.PaymentMethod.AddRange(paymentMethod, inactivePayment);
+            await db.SaveChangesAsync();
+            addressId = ownAddress.Id; foreignAddressId = foreignAddress.Id; inactiveAddressId = inactiveAddress.Id;
+            shippingId = shippingMethod.Id; inactiveShippingId = inactiveShipping.Id;
+            paymentId = paymentMethod.Id; inactivePaymentId = inactivePayment.Id;
             var category = Category.Create("cart-cat-" + suffix, "", "cart-cat-" + suffix, "", false, true, null, firstId);
             var brand = Brand.Create("cart-brand-" + suffix, "", firstId);
             db.Categories.Add(category); db.Brands.Add(brand);
@@ -114,6 +133,52 @@ public sealed class CustomerCartTests
         Assert.False((await Read(firstId, otherCode)).CouponValid == true);
         Assert.False((await Read(firstId, "NONEXISTENT")).CouponValid == true);
 
+        // Checkout preview runs against the same actual PostgreSQL cart snapshot, with no writes.
+        CustomerCheckoutHandler Checkout(AppDbContext db) => new(Handler(db), new CustomerCartTransaction(db),
+            new UserRepository(db), new UserAddressRepository(db), new ShippingMethodRepository(db), new PaymentMethodRepository(db));
+        async Task<CheckoutQuoteResult> Quote(string revision, int address, int shipping, int payment, string? code = null, int? actor = null)
+        {
+            await using var db = new AppDbContext(options);
+            return await Checkout(db).Handle(new PreviewMyCheckout(actor ?? firstId, revision, address, shipping, payment, code), CancellationToken.None);
+        }
+        var quoteResult = await Quote(added.Cart.Revision, addressId, shippingId, paymentId, ownCode);
+        Assert.Null(quoteResult.Error);
+        var quote = Assert.IsType<CheckoutQuote>(quoteResult.Quote);
+        Assert.Equal(2000m, quote.MerchandiseSubtotal);
+        Assert.Equal(200m, quote.ProductDiscount);
+        Assert.Equal(180m, quote.CouponDiscount);
+        Assert.Equal(50m, quote.ShippingCost);
+        Assert.Equal(1670m, quote.FinalPrice);
+        Assert.Equal("toman", quote.PriceUnit);
+        Assert.True(quote.RequiresCustomerConfirmation);
+        Assert.Equal(64, quote.QuoteRevision.Length);
+        Assert.Equal(quote.QuoteRevision, (await Quote(added.Cart.Revision, addressId, shippingId, paymentId, ownCode)).Quote!.QuoteRevision);
+        Assert.DoesNotContain("never-return-address-pii", JsonSerializer.Serialize(quoteResult));
+        Assert.DoesNotContain("never-return-gateway-config", JsonSerializer.Serialize(quoteResult));
+        Assert.DoesNotContain(ownCode, JsonSerializer.Serialize(quoteResult));
+        Assert.Equal("cart_conflict", (await Quote(empty.Revision, addressId, shippingId, paymentId)).Error);
+        Assert.Equal("address_unavailable", (await Quote(added.Cart.Revision, foreignAddressId, shippingId, paymentId)).Error);
+        Assert.Equal("address_unavailable", (await Quote(added.Cart.Revision, inactiveAddressId, shippingId, paymentId)).Error);
+        Assert.Equal("shipping_unavailable", (await Quote(added.Cart.Revision, addressId, inactiveShippingId, paymentId)).Error);
+        Assert.Equal("payment_unavailable", (await Quote(added.Cart.Revision, addressId, shippingId, inactivePaymentId)).Error);
+        Assert.Equal("coupon_unavailable", (await Quote(added.Cart.Revision, addressId, shippingId, paymentId, otherCode)).Error);
+        Assert.Equal("cart_invalid", (await Quote(second.Revision, foreignAddressId, shippingId, paymentId, actor: secondId)).Error);
+        await using (var db = new AppDbContext(options))
+        {
+            var methods = await Checkout(db).Handle(new ListCheckoutPaymentMethods(firstId), CancellationToken.None);
+            Assert.Null(methods.Error);
+            Assert.Contains(methods.Items, m => m.Id == paymentId && m.IsOnline);
+            Assert.DoesNotContain(methods.Items, m => m.Id == inactivePaymentId);
+            Assert.DoesNotContain("never-return-gateway-config", JsonSerializer.Serialize(methods));
+            var selectedShipping = await db.ShippingMethods.SingleAsync(s => s.Id == shippingId);
+            selectedShipping.Update(null, null, null, 60m, null, firstId);
+            await db.SaveChangesAsync();
+        }
+        var changedQuote = (await Quote(added.Cart.Revision, addressId, shippingId, paymentId, ownCode)).Quote!;
+        Assert.Equal(1680m, changedQuote.FinalPrice);
+        Assert.NotEqual(quote.QuoteRevision, changedQuote.QuoteRevision);
+        Assert.Equal(added.Cart.Revision, (await Read(firstId)).Cart!.Revision);
+
         // Independent contexts, same expected revision: at most one committed write.
         var concurrent = await Task.WhenAll(
             Change(firstId, added.Cart.Revision, CartChange.SetQuantity, line.Id, 3),
@@ -131,6 +196,7 @@ public sealed class CustomerCartTests
             Assert.Equal(10, (await db.ProductOffers.SingleAsync(o => o.Id == offerId)).Inventory);
             Assert.All(await db.DiscountCode.Where(c => c.UserId == firstId || c.UserId == secondId).ToListAsync(), x => Assert.Equal(0, x.UsedCount));
             Assert.False(await db.Orders.AnyAsync(o => o.UserId == firstId || o.UserId == secondId));
+            Assert.False(await db.Set<Payment>().AnyAsync(p => p.Order.UserId == firstId || p.Order.UserId == secondId));
         }
     }
 }
