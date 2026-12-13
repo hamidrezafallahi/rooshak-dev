@@ -41,15 +41,15 @@ public sealed class ManagedZarinpalSettings
 public sealed class ManagedZarinpalGateway(HttpClient http)
 {
     private const int MaxResponseBytes = 16 * 1024;
-    private static bool ValidDispatch(ManagedPaymentResult claim) =>
-        claim.Error == null && claim.Dispatch && claim.Receipt is { AmountRial: > 0 and <= int.MaxValue, Currency: "IRR" } r &&
+    private static bool ValidDispatch(ManagedZarinpalSettings settings, ManagedPaymentResult claim) =>
+        claim.Error == null && claim.Dispatch && claim.MerchantHash == settings.Identity.MerchantHash && claim.Receipt is { AmountRial: > 0 and <= int.MaxValue, Currency: "IRR" } r &&
         r.OperationId != Guid.Empty && r.AttemptId != Guid.Empty && r.OrderId > 0 &&
         ManagedPaymentMoney.TryRial(r.AmountToman, out var exact) && exact == r.AmountRial;
 
     public async Task<ManagedGatewayRequestResult> Request(ManagedZarinpalSettings settings,
         ManagedPaymentResult claim, CancellationToken ct)
     {
-        if (!ValidDispatch(claim) || claim.Receipt!.State != "starting" || claim.Authority != null)
+        if (!ValidDispatch(settings, claim) || claim.Receipt!.State != "starting" || claim.Authority != null)
             throw new ArgumentException("A fresh durable dispatch claim is required.");
         var receipt = claim.Receipt!;
         var callback = new Uri(settings.Storefront, "/auth/managed-payment-callback?id=" + receipt.OperationId.ToString("D"));
@@ -71,7 +71,7 @@ public sealed class ManagedZarinpalGateway(HttpClient http)
     public async Task<ManagedGatewayVerifyResult> Verify(ManagedZarinpalSettings settings,
         ManagedPaymentResult claim, CancellationToken ct)
     {
-        if (!ValidDispatch(claim) || claim.Receipt!.State is not ("awaiting_payment" or "unknown") ||
+        if (!ValidDispatch(settings, claim) || claim.Receipt!.State is not ("awaiting_payment" or "unknown") ||
             !settings.ValidAuthority(claim.Authority)) throw new ArgumentException("Exact stored authority and amount required.");
         var result = await Post(settings, "verify.json", new
         {

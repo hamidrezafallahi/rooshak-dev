@@ -40,7 +40,7 @@ public static class ManagedPaymentMoney
 public sealed record ManagedPaymentReceipt(Guid OperationId, Guid AttemptId, int OrderId, string State,
     decimal AmountToman, long AmountRial, string Currency, long? SettledUnix);
 public sealed record ManagedPaymentResult(string? Error, ManagedPaymentReceipt? Receipt, bool Dispatch = false,
-    string? Authority = null);
+    string? Authority = null, string? MerchantHash = null);
 public sealed record ManagedGatewayRequestResult(string? Authority);
 public sealed record ManagedGatewayVerifyResult(string? Reference);
 
@@ -62,7 +62,7 @@ public sealed class ManagedCheckoutPayment(ICustomerCartTransaction tx, ICheckou
     private static CheckoutQuote? Quote(CheckoutOperation op) => JsonSerializer.Deserialize<CheckoutQuote>(op.QuoteJson);
     private static ManagedPaymentResult Result(CheckoutOperation op, CheckoutQuote q, bool dispatch = false, string? authority = null)
         => new(null, new(op.Id, op.PaymentAttemptId!.Value, op.OrderId!.Value, op.PaymentState!,
-            q.FinalPrice, op.GatewayAmount!.Value, "IRR", op.PaymentSettledUnix), dispatch, authority);
+            q.FinalPrice, op.GatewayAmount!.Value, "IRR", op.PaymentSettledUnix), dispatch, authority, op.GatewayMerchantHash);
 
     private Task<Order?> ExactOrder(CheckoutOperation op, CheckoutQuote q, CancellationToken ct) =>
         ExactOrderCore(op, q, ct);
