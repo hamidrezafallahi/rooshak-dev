@@ -194,7 +194,7 @@ public class BlogQueryHandler(
     }
     public async Task<ServiceResult<BlogDto?>> Handle(GetBlogByIdQuery request, CancellationToken cancellationToken)
     {
-        var x =  _repo.Query(b => b.Id == request.Id).Include(x => x.Author)
+        var x =  _repo.Query(b => b.Id == request.Id && !b.IsDeleted && (request.IncludeInactive || b.IsActive)).Include(x => x.Author)
                    .FirstOrDefault();
 
         if (x == null)

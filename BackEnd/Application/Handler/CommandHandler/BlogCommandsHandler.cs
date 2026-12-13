@@ -1,4 +1,5 @@
 ﻿using Application.Commands;
+using Application.Capabilities.Content;
 using Application.Common;
 using Application.Common.Interfaces;
 using Application.Dtos;
@@ -15,7 +16,8 @@ public class BlogCommandHandler(
             IBlogContentQualityService _qualityService,
             IHttpContextAccessor _accessor,
             IUploaderService _uploaderService,
-            IUnitOfWork _unitOfWork) :
+            IUnitOfWork _unitOfWork,
+            IManagedArticleGuard _managedArticles) :
         IRequestHandler<CreateBlogCommand, ServiceResult<IdDto>>,
         IRequestHandler<UpdateBlogCommand, ServiceResult<IdDto>>,
         IRequestHandler<DeleteBlogCommand, ServiceResult<IdDto>>,
@@ -126,6 +128,8 @@ public class BlogCommandHandler(
         var blog = await _blogRepository.GetByIdAsync(request.Id);
         if (blog == null)
             return ServiceResult<IdDto>.Failed("بلاگ پیدا نشد");
+        if (await _managedArticles.IsManagedAsync(blog.Id, cancellationToken))
+            return ServiceResult<IdDto>.Failed("Managed article requires the content integration workflow.");
 
         string? thumbnailUrl = null;
         if (request.ThumbnailFile is not null)
@@ -181,6 +185,8 @@ public class BlogCommandHandler(
         var blog = await _blogRepository.GetByIdAsync(request.Id);
         if (blog == null)
             return ServiceResult<IdDto>.Failed("بلاگ پیدا نشد");
+        if (await _managedArticles.IsManagedAsync(blog.Id, cancellationToken))
+            return ServiceResult<IdDto>.Failed("Managed article requires the content integration workflow.");
 
         await _uploaderService.DeleteStoredFile(
             blog.ThumbnailFile,
@@ -200,6 +206,15 @@ public class BlogCommandHandler(
         var blog = await _blogRepository.GetByIdAsync(request.Id);
         if (blog == null)
             return ServiceResult<IdDto>.Failed("بلاگ پیدا نشد");
+        if (await _managedArticles.IsManagedAsync(blog.Id, cancellationToken))
+        {
+            // Emergency deactivation remains possible for human management; no reactivation.
+            var principal = _accessor.HttpContext?.User;
+            if (request.IsActive || principal is null ||
+                (!principal.IsInRole("Admin") && !principal.IsInRole("SuperAdmin")))
+                return ServiceResult<IdDto>.Failed("Managed article requires the content integration workflow.");
+            if (!blog.IsActive) return ServiceResult<IdDto>.Ok(new IdDto { Id = blog.Id });
+        }
 
         blog.SetActive(request.IsActive, userId.Value);
         await _blogRepository.SaveChangesAsync(cancellationToken);

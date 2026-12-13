@@ -213,6 +213,12 @@ public sealed class ServiceIdentityTests
         var health = await client.CallToolAsync("service_identity_health", new Dictionary<string, object?>(), cancellationToken: timeout.Token);
         Assert.NotEqual(true, health.IsError);
         Assert.Contains(id, JsonSerializer.Serialize(health));
+        // With content enabled, the frozen profile replaces the temporary health tool.
+        // The real read-only token must not discover draft or publish tools.
+        b.Configuration["ContentIntegration:Enabled"] = "true";
+        var contentTools = (await client.ListToolsAsync(cancellationToken: timeout.Token)).Select(x => x.Name).Order().ToArray();
+        Assert.Equal(new[] { "content_health", "get_operation_status" }, contentTools);
+        b.Configuration["ContentIntegration:Enabled"] = "false";
         using var customerAbsent = await Raw("/mcp/customer", token);
         Assert.Equal(HttpStatusCode.NotFound, customerAbsent.StatusCode);
         b.Configuration["ServiceIdentity:WorkloadMcpClients:" + id] = "false";

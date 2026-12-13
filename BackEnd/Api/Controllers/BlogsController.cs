@@ -13,6 +13,8 @@ using Microsoft.AspNetCore.Mvc;
 public class BlogsController : BaseController
 {
     private readonly IMediator _mediator;
+    private bool CanReadDrafts => User.Identity?.IsAuthenticated == true &&
+        (User.IsInRole("SuperAdmin") || User.IsInRole("Admin") || User.IsInRole("ContentEditor"));
 
     public BlogsController(IMediator mediator)
     {
@@ -21,6 +23,11 @@ public class BlogsController : BaseController
     [HttpGet]
     public async Task<ActionResult<ListDto<BlogDto>>> GetBlogs([FromQuery] GetBlogsQuery query)
     {
+        if (!CanReadDrafts)
+        {
+            query.OnlyActives = true;
+            query.ByConfig = false;
+        }
         var result = await _mediator.Send(query);
         if (result.IsUnauthorized)
             return Unauthorized(result);
@@ -32,7 +39,7 @@ public class BlogsController : BaseController
     {
         var result = await _mediator.Send(new GetAllBlogsSlugsQuery
         {
-            IncludeInactive = includeInactive
+            IncludeInactive = includeInactive && CanReadDrafts
         });
         if (result.IsUnauthorized)
             return Unauthorized(result);
@@ -50,7 +57,7 @@ public class BlogsController : BaseController
     [HttpGet("{id:int}")]
     public async Task<ActionResult<BlogDto>> GetBlogById(int id)
     {
-        var result = await _mediator.Send(new GetBlogByIdQuery { Id = id });
+        var result = await _mediator.Send(new GetBlogByIdQuery { Id = id, IncludeInactive = CanReadDrafts });
         if (result.IsUnauthorized)
             return Unauthorized(result);
         return Ok(result);

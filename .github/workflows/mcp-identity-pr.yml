@@ -6,6 +6,14 @@ on:
       - 'BackEnd/Api/Security/**'
       - 'BackEnd/Api/AgentInterface/**'
       - 'BackEnd/Application/Capabilities/Customer/**'
+      - 'BackEnd/Application/Capabilities/Content/**'
+      - 'BackEnd/Application.Tests/ArticleIntegrationTests.cs'
+      - 'BackEnd/Infrastructure/Persistence/ArticleIntegrationStore.cs'
+      - 'BackEnd/Infrastructure/Persistence/Configurations/ArticleIntegrationLinkConfiguration.cs'
+      - 'BackEnd/Infrastructure/Migrations/*ArticleIntegrationLedger*.cs'
+      - 'BackEnd/Domain/Entities/ArticleIntegrationLink.cs'
+      - 'BackEnd/Application/Handler/CommandHandler/Blog*Handler.cs'
+      - 'BackEnd/Api/Controllers/BlogsController.cs'
       - 'BackEnd/Infrastructure/Repository/**'
       - 'BackEnd/Api/Program.cs'
       - 'BackEnd/**/*.csproj'
@@ -55,6 +63,8 @@ jobs:
       ConnectionStrings__ServiceIdentity: Host=127.0.0.1;Port=5432;Database=rooshak_identity_ci;Username=identity_ci;Password=disposable-ci-only
       ROOSHAK_IDENTITY_TEST_CONNECTION: Host=127.0.0.1;Port=5432;Database=rooshak_identity_ci;Username=identity_ci;Password=disposable-ci-only
       ROOSHAK_CART_TEST_CONNECTION: Host=127.0.0.1;Port=5432;Database=rooshak_cart_ci;Username=identity_ci;Password=disposable-ci-only
+      ROOSHAK_ARTICLE_TEST_CONNECTION: Host=127.0.0.1;Port=5432;Database=rooshak_article_ci;Username=identity_ci;Password=disposable-ci-only
+      ROOSHAK_ARTICLE_MIGRATION_SQL_PATH: ${{ github.workspace }}/article-integration.sql
       ROOSHAK_CHECKOUT_MIGRATION_SQL_PATH: ${{ github.workspace }}/checkout-operations.sql
     steps:
       - uses: actions/checkout@v4
@@ -83,4 +93,14 @@ jobs:
         with:
           name: rooshak-checkout-operations-migration-review
           path: checkout-operations.sql
+          if-no-files-found: warn
+      - name: Article integration and approval (isolated shop database)
+        run: dotnet test BackEnd/Application.Tests/Application.Tests.csproj --no-build --filter "FullyQualifiedName~ArticleIntegrationTests"
+      - name: Existing upload regression
+        run: dotnet test BackEnd/Application.Tests/Application.Tests.csproj --no-build --filter "FullyQualifiedName~UploadFailureTests"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rooshak-article-integration-migration-review
+          path: article-integration.sql
           if-no-files-found: warn

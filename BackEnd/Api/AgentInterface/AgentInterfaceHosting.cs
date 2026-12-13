@@ -11,12 +11,15 @@ public static class AgentInterfaceHosting
 {
     public const string Path = "/mcp";
     public const int MaxBodyBytes = 32 * 1024;
+    public const int MaxContentBodyBytes = 1024 * 1024;
 
     public static bool AddPilot(IServiceCollection services, IConfiguration config, IWebHostEnvironment env)
     {
         var publicEnabled = config.GetValue<bool>("AgentInterface:Enabled");
         var serviceEnabled = config.GetValue<bool>("AgentInterface:ServiceEnabled");
         var customerEnabled = config.GetValue<bool>("AgentInterface:CustomerEnabled");
+        if (config.GetValue<bool>("ContentIntegration:Enabled") && !serviceEnabled)
+            throw new InvalidOperationException("Content integration requires protected service MCP.");
         if (!publicEnabled && !serviceEnabled && !customerEnabled) return false;
         if (!env.IsDevelopment() && !env.IsStaging())
             throw new InvalidOperationException("MCP pilot is restricted to Development or Staging.");
@@ -65,8 +68,13 @@ public static class AgentInterfaceHosting
                         target: null, options: new() { Services = http.RequestServices }));
                 }
                 else if (serviceEnabled && http.Request.Path.Value == ServiceIdentityHosting.McpPath)
-                    tools.Add(McpServerTool.Create(typeof(ServiceIdentityTool).GetMethod(nameof(ServiceIdentityTool.Health))!,
-                        target: null, options: new() { Services = http.RequestServices }));
+                {
+                    if (http.RequestServices.GetRequiredService<IConfiguration>().GetValue<bool>("ContentIntegration:Enabled"))
+                        await WorkloadContentTools.AddAuthorizedTools(http, tools);
+                    else
+                        tools.Add(McpServerTool.Create(typeof(ServiceIdentityTool).GetMethod(nameof(ServiceIdentityTool.Health))!,
+                            target: null, options: new() { Services = http.RequestServices }));
+                }
                 else if (customerEnabled && http.Request.Path.Value == CustomerOAuth.McpPath)
                 {
                     tools.Add(McpServerTool.Create(typeof(CustomerIdentityTool).GetMethod(nameof(CustomerIdentityTool.Health))!,
@@ -113,8 +121,10 @@ public static class AgentInterfaceHosting
                     http.Request.Headers.ContainsKey("Origin"))
                 { http.Response.StatusCode = 403; return; }
                 var size = http.Features.Get<IHttpMaxRequestBodySizeFeature>();
-                if (size is { IsReadOnly: false }) size.MaxRequestBodySize = MaxBodyBytes;
-                if (http.Request.ContentLength > MaxBodyBytes)
+                var maxBody = http.Request.Path.Value == ServiceIdentityHosting.McpPath &&
+                    app.Configuration.GetValue<bool>("ContentIntegration:Enabled") ? MaxContentBodyBytes : MaxBodyBytes;
+                if (size is { IsReadOnly: false }) size.MaxRequestBodySize = maxBody;
+                if (http.Request.ContentLength > maxBody)
                 { http.Response.StatusCode = 413; return; }
                 if (http.Request.Path.Value is ServiceIdentityHosting.McpPath or CustomerOAuth.McpPath)
                     http.Response.OnStarting(() =>
