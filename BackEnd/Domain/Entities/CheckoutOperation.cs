@@ -26,6 +26,58 @@ public sealed class CheckoutOperation
     public int? OrderId { get; private set; }
     public long? ReservationExpiresUnix { get; private set; }
 
+    // One provider attempt per managed order. Persist before outbound request.
+    public Guid? PaymentAttemptId { get; private set; }
+    public int? PaymentId { get; private set; }
+    public long? GatewayAmount { get; private set; }
+    public string? GatewayCurrency { get; private set; }
+    public string? GatewayMerchantHash { get; private set; }
+    public string? GatewayAuthority { get; private set; }
+    public string? GatewayReference { get; private set; }
+    public string? PaymentState { get; private set; }
+    public long? PaymentStartedUnix { get; private set; }
+    public long? PaymentSettledUnix { get; private set; }
+
+    public void StartPayment(Guid attempt, int paymentId, long amount, string merchantHash, long now)
+    {
+        if (State != "committed" || OrderId == null || PaymentAttemptId != null ||
+            ReservationExpiresUnix == null || ReservationExpiresUnix <= now || attempt == Guid.Empty ||
+            paymentId <= 0 || amount <= 0) throw new InvalidOperationException("Payment cannot start.");
+        PaymentAttemptId = attempt;
+        PaymentId = paymentId;
+        GatewayAmount = amount;
+        GatewayCurrency = "IRR";
+        GatewayMerchantHash = merchantHash;
+        PaymentStartedUnix = now;
+        PaymentState = "starting";
+    }
+
+    public void RecordAuthority(string authority)
+    {
+        if (PaymentState is not ("starting" or "unknown") || GatewayAuthority != null)
+            throw new InvalidOperationException("Unexpected gateway request state.");
+        GatewayAuthority = authority;
+        PaymentState = "awaiting_payment";
+    }
+
+    public void MarkPaymentUnknown()
+    {
+        if (PaymentState is not ("starting" or "awaiting_payment" or "unknown"))
+            throw new InvalidOperationException("Unexpected payment state.");
+        PaymentState = "unknown";
+    }
+
+    public void SettlePayment(string reference, long now)
+    {
+        if (State is not ("committed" or "reconcile_required") ||
+            PaymentState is not ("awaiting_payment" or "unknown") || GatewayAuthority == null ||
+            PaymentId == null) throw new InvalidOperationException("Payment cannot settle.");
+        GatewayReference = reference;
+        PaymentState = "paid";
+        PaymentSettledUnix = now;
+        State = "paid";
+    }
+
     public static CheckoutOperation Create(Guid key, int customerId, string clientId, string grantId, string resource,
         string requestHash, string quoteRevision, string cartRevision, int addressId, int shippingMethodId,
         int paymentMethodId, int? couponId, string quoteJson, long now)

@@ -11,6 +11,9 @@ using OnlineShop.Infrastructure.Repositories;
 using Domain.Entities;
 using Infrastructure.Repository;
 using System.Text.Json;
+using System.Net;
+using System.Text;
+using Infrastructure.Services.payment;
 using Xunit;
 
 namespace Application.Tests;
@@ -41,13 +44,16 @@ public sealed class CustomerCartTests
                 await db.Database.ExecuteSqlRawAsync("DROP TABLE \"CheckoutOperations\"");
                 var migration = new global::Infrastructure.Migrations.CustomerCheckoutOperations();
                 var reviewSql = db.GetService<IMigrator>().GenerateScript("20261117081855_ProductImageOriginalUrl",
-                    "20261213070000_CustomerCheckoutOperations", MigrationsSqlGenerationOptions.Idempotent);
+                    "20261213080000_ManagedCheckoutPayment", MigrationsSqlGenerationOptions.Idempotent);
                 Assert.Contains("CREATE TABLE", reviewSql, StringComparison.OrdinalIgnoreCase);
                 Assert.Contains("CheckoutOperations", reviewSql);
                 var sqlPath = Environment.GetEnvironmentVariable("ROOSHAK_CHECKOUT_MIGRATION_SQL_PATH");
                 if (!string.IsNullOrWhiteSpace(sqlPath)) await File.WriteAllTextAsync(sqlPath, reviewSql);
                 var commands = db.GetService<IMigrationsSqlGenerator>().Generate(migration.UpOperations, db.Model);
                 foreach (var command in commands) await db.Database.ExecuteSqlRawAsync(command.CommandText);
+                var paymentMigration = new global::Infrastructure.Migrations.ManagedCheckoutPayment();
+                foreach (var command in db.GetService<IMigrationsSqlGenerator>().Generate(paymentMigration.UpOperations, db.Model))
+                    await db.Database.ExecuteSqlRawAsync(command.CommandText);
                 await ddl.CommitAsync();
             }
             var suffix = Guid.NewGuid().ToString("N");
@@ -427,5 +433,174 @@ public sealed class CustomerCartTests
             Assert.Equal(2, (await db.ProductOffers.SingleAsync(o => o.Id == offerId)).Inventory);
             Assert.Equal(OnlineShop.Domain.Enums.OrderStatus.Pending, (await db.Orders.SingleAsync(o => o.Id == uncertainReceipt.OrderId)).Status);
         }
+
+        // Managed payment core: exact IRR conversion and no gateway/network call.
+        Assert.True(ManagedPaymentMoney.TryRial(961m, out var exactRial));
+        Assert.Equal(9610L, exactRial);
+        Assert.True(ManagedPaymentMoney.TryRial(1.1m, out var fractionalRial));
+        Assert.Equal(11L, fractionalRial);
+        Assert.False(ManagedPaymentMoney.TryRial(1.01m, out _));
+        Assert.False(ManagedPaymentMoney.TryRial(0m, out _));
+        Assert.False(ManagedPaymentMoney.TryRial(-1m, out _));
+        Assert.False(ManagedPaymentMoney.TryRial(214748364.8m, out _));
+        Assert.True(ManagedPaymentMoney.TryRial(214748364.7m, out var maxRial));
+        Assert.Equal((long)int.MaxValue, maxRial);
+        var gateway = ManagedGatewayIdentity.Create("sandbox", Guid.NewGuid(), "fixture");
+        var otherGateway = ManagedGatewayIdentity.Create("sandbox", Guid.NewGuid(), "fixture");
+        ManagedCheckoutPayment Managed(AppDbContext db) => new(new CustomerCartTransaction(db), new CheckoutOperationRepository(db),
+            new UserRepository(db), new OrderRepository(db), new PaymentRepository(db), new PaymentMethodRepository(db));
+        async Task<ManagedPaymentResult> Begin(Guid id, int? actor = null, ManagedGatewayIdentity? merchant = null)
+        {
+            await using var db = new AppDbContext(options);
+            return await Managed(db).Begin(actor ?? firstId, id, merchant ?? gateway, CancellationToken.None);
+        }
+        async Task<ManagedPaymentResult> RecordStart(Guid id, Guid attemptId, string? providerAuthority)
+        {
+            await using var db = new AppDbContext(options);
+            return await Managed(db).RecordRequest(firstId, id, attemptId, gateway, new(providerAuthority), CancellationToken.None);
+        }
+        async Task<ManagedPaymentResult> CheckVerification(Guid id, string providerAuthority, ManagedGatewayIdentity? merchant = null)
+        {
+            await using var db = new AppDbContext(options);
+            return await Managed(db).ReadVerification(firstId, id, providerAuthority, merchant ?? gateway, CancellationToken.None);
+        }
+        async Task<ManagedPaymentResult> Settle(Guid id, Guid attemptId, string providerAuthority, string? reference)
+        {
+            await using var db = new AppDbContext(options);
+            return await Managed(db).RecordVerification(firstId, id, attemptId, providerAuthority, gateway, new(reference), CancellationToken.None);
+        }
+        async Task<CheckoutReceipt> CreateManagedOrder()
+        {
+            var c = (await Change(firstId, (await Read(firstId)).Cart!.Revision, CartChange.Add, offerId, 1)).Cart!;
+            var q = (await Quote(c.Revision, addressId, shippingId, paymentId)).Quote!;
+            var request = new PrepareCheckoutRequest(Guid.NewGuid(), c.Revision, q.QuoteRevision, addressId, shippingId, paymentId);
+            var pending = (await Prepare(request)).Receipt!;
+            return (await Decide(pending.OperationId, pending.QuoteRevision, true)).Receipt!;
+        }
+        var payOrder = await CreateManagedOrder();
+        Assert.Equal(961m, payOrder.FinalPrice);
+        Assert.Equal("not_found", (await Begin(payOrder.OperationId, secondId)).Error);
+        var starts = await Task.WhenAll(Begin(payOrder.OperationId), Begin(payOrder.OperationId));
+        var dispatched = Assert.Single(starts.Where(x => x.Dispatch));
+        Assert.All(starts, x => Assert.True(x.Error == null || x.Error == "checkout_conflict"));
+        var attempt = dispatched.Receipt!.AttemptId;
+        Assert.Equal(9610L, dispatched.Receipt.AmountRial);
+        Assert.Equal("IRR", dispatched.Receipt.Currency);
+        Assert.False((await Begin(payOrder.OperationId)).Dispatch);
+        Assert.Equal("gateway_identity_changed", (await Begin(payOrder.OperationId, merchant: otherGateway)).Error);
+        // Unknown request result is not authority to dispatch again.
+        Assert.Equal("unknown", (await RecordStart(payOrder.OperationId, attempt, null)).Receipt!.State);
+        Assert.False((await Begin(payOrder.OperationId)).Dispatch);
+        var authority = "S" + new string('1', 35);
+        Assert.Equal("not_found", (await RecordStart(payOrder.OperationId, Guid.NewGuid(), authority)).Error);
+        Assert.Equal("awaiting_payment", (await RecordStart(payOrder.OperationId, attempt, authority)).Receipt!.State);
+        Assert.Equal("authority_conflict", (await RecordStart(payOrder.OperationId, attempt, "S" + new string('2', 35))).Error);
+        Assert.Equal("not_found", (await CheckVerification(payOrder.OperationId, "S" + new string('2',35))).Error);
+        Assert.Equal("not_found", (await CheckVerification(payOrder.OperationId, authority, otherGateway)).Error);
+        Assert.True((await CheckVerification(payOrder.OperationId, authority)).Dispatch);
+        Assert.Equal("unknown", (await Settle(payOrder.OperationId, attempt, authority, null)).Receipt!.State);
+        // Expiry must not release stock while a payment is uncertain; a positive verification
+        // may later reconcile that exact reservation, including after the reservation deadline.
+        await using (var db = new AppDbContext(options))
+            Assert.Equal("reconcile_required", await new CheckoutReservationExpiry(db, new CustomerCartTransaction(db))
+                .Release(payOrder.OperationId, payOrder.ReservationExpiresUnix!.Value, CancellationToken.None));
+        Assert.True((await CheckVerification(payOrder.OperationId, authority)).Dispatch);
+        // Customer creates another cart after the order; successful payment must NOT clear it.
+        var newCart = (await Change(firstId, (await Read(firstId)).Cart!.Revision, CartChange.Add, offerId, 1)).Cart!;
+        var settlements = await Task.WhenAll(Settle(payOrder.OperationId, attempt, authority, "123456789"), Settle(payOrder.OperationId, attempt, authority, "123456789"));
+        Assert.Contains(settlements, x => x.Receipt?.State == "paid");
+        Assert.All(settlements, x => Assert.True(x.Receipt?.State == "paid" || x.Error == "checkout_conflict"));
+        var paid = await CheckVerification(payOrder.OperationId, authority);
+        Assert.Equal("paid", paid.Receipt!.State);
+        Assert.False(paid.Dispatch);
+        Assert.Equal("reference_conflict", (await Settle(payOrder.OperationId, attempt, authority, "987654321")).Error);
+        Assert.Equal("paid", (await Status(payOrder.OperationId)).Receipt!.State);
+        Assert.Equal(newCart.Revision, (await Read(firstId)).Cart!.Revision);
+        await using (var db = new AppDbContext(options))
+        {
+            var storedPayment = await db.Set<Payment>().SingleAsync(p => p.OrderId == payOrder.OrderId);
+            Assert.Equal(961m, storedPayment.Amount);
+            Assert.Equal("123456789", storedPayment.TransactionId);
+            Assert.Equal(global::Domain.Enums.Domain.Enums.PaymentStatus.Success, storedPayment.Status);
+            Assert.Equal(OnlineShop.Domain.Enums.OrderStatus.Paid, (await db.Orders.SingleAsync(o => o.Id == payOrder.OrderId)).Status);
+            Assert.Equal(1, (await db.ProductOffers.SingleAsync(o => o.Id == offerId)).Inventory);
+            Assert.Equal("not_due", await new CheckoutReservationExpiry(db, new CustomerCartTransaction(db))
+                .Release(payOrder.OperationId, payOrder.ReservationExpiresUnix!.Value + 1, CancellationToken.None));
+        }
+    }
+
+    private sealed class StubGatewayHandler : HttpMessageHandler
+    {
+        public readonly Queue<(HttpStatusCode Status, string Body)> Replies = new();
+        public readonly List<(Uri Uri, string Body)> Calls = new();
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Assert.Equal(HttpMethod.Post, request.Method);
+            Calls.Add((request.RequestUri!, await request.Content!.ReadAsStringAsync(cancellationToken)));
+            var reply = Replies.Dequeue();
+            return new HttpResponseMessage(reply.Status)
+            {
+                Content = new StringContent(reply.Body, Encoding.UTF8, "application/json")
+            };
+        }
+    }
+
+    [Fact]
+    public async Task Managed_zarinpal_contract_uses_exact_rial_and_only_accepts_verified_response()
+    {
+        var settings = ManagedZarinpalSettings.Create("sandbox", Guid.NewGuid(), "fixture", new Uri("https://store.example.test/"));
+        var op = Guid.NewGuid();
+        var attempt = Guid.NewGuid();
+        var authority = "S" + new string('3', 35);
+        var receipt = new ManagedPaymentReceipt(op, attempt, 42, "starting", 123.4m, 1234L, "IRR", null);
+        var dispatch = new ManagedPaymentResult(null, receipt, true, MerchantHash: settings.Identity.MerchantHash);
+        using var handler = new StubGatewayHandler();
+        using var http = new HttpClient(handler);
+        var adapter = new ManagedZarinpalGateway(http);
+        handler.Replies.Enqueue((HttpStatusCode.OK, JsonSerializer.Serialize(new { data = new { code = 100, authority }, errors = Array.Empty<object>() })));
+        Assert.Equal(authority, (await adapter.Request(settings, dispatch, CancellationToken.None)).Authority);
+        var call = Assert.Single(handler.Calls);
+        Assert.Equal("https://sandbox.zarinpal.com/pg/v4/payment/request.json", call.Uri.AbsoluteUri);
+        using (var json = JsonDocument.Parse(call.Body))
+        {
+            var body = json.RootElement;
+            Assert.Equal(1234L, body.GetProperty("amount").GetInt64());
+            Assert.Equal("IRR", body.GetProperty("currency").GetString());
+            Assert.Equal(settings.Merchant.ToString("D"), body.GetProperty("merchant_id").GetString());
+            Assert.Equal("https://store.example.test/auth/managed-payment-callback?id=" + op.ToString("D"), body.GetProperty("callback_url").GetString());
+            Assert.Equal(attempt.ToString("D"), body.GetProperty("metadata").GetProperty("order_id").GetString());
+        }
+        Assert.Equal("https://sandbox.zarinpal.com/pg/StartPay/" + authority, settings.StartPay(authority).AbsoluteUri);
+        var production = ManagedZarinpalSettings.Create("production", settings.Merchant, "fixture", settings.Storefront);
+        Assert.Throws<ArgumentException>(() => production.StartPay(authority));
+        await Assert.ThrowsAsync<ArgumentException>(() => adapter.Request(production, dispatch, CancellationToken.None));
+        await Assert.ThrowsAsync<ArgumentException>(() => adapter.Request(settings, dispatch with { Dispatch = false }, CancellationToken.None));
+        await Assert.ThrowsAsync<ArgumentException>(() => adapter.Request(settings, dispatch with { Receipt = receipt with { AmountRial = 123L } }, CancellationToken.None));
+        Assert.Single(handler.Calls);
+        var verify = dispatch with { Receipt = receipt with { State = "awaiting_payment" }, Authority = authority };
+        handler.Replies.Enqueue((HttpStatusCode.OK, "{\"data\":{\"code\":100,\"ref_id\":987654321},\"errors\":[]}"));
+        Assert.Equal("987654321", (await adapter.Verify(settings, verify, CancellationToken.None)).Reference);
+        Assert.Equal("https://sandbox.zarinpal.com/pg/v4/payment/verify.json", handler.Calls[1].Uri.AbsoluteUri);
+        using (var json = JsonDocument.Parse(handler.Calls[1].Body))
+        {
+            Assert.Equal(1234L, json.RootElement.GetProperty("amount").GetInt64());
+            Assert.Equal(authority, json.RootElement.GetProperty("authority").GetString());
+            Assert.False(json.RootElement.TryGetProperty("status", out _));
+        }
+        handler.Replies.Enqueue((HttpStatusCode.OK, "{\"data\":{\"code\":101,\"ref_id\":987654321},\"errors\":[]}"));
+        Assert.Equal("987654321", (await adapter.Verify(settings, verify, CancellationToken.None)).Reference);
+        handler.Replies.Enqueue((HttpStatusCode.OK, "{\"data\":{\"code\":101},\"errors\":[]}"));
+        Assert.Null((await adapter.Verify(settings, verify, CancellationToken.None)).Reference);
+        handler.Replies.Enqueue((HttpStatusCode.BadGateway, "{\"data\":{\"code\":100,\"ref_id\":99},\"errors\":[]}"));
+        Assert.Null((await adapter.Verify(settings, verify, CancellationToken.None)).Reference);
+        handler.Replies.Enqueue((HttpStatusCode.OK, "{\"data\":{\"code\":100,\"code\":101,\"ref_id\":99},\"errors\":[]}"));
+        Assert.Null((await adapter.Verify(settings, verify, CancellationToken.None)).Reference);
+        handler.Replies.Enqueue((HttpStatusCode.OK, "{\"data\":{\"code\":100,\"ref_id\":99},\"errors\":[{}]}"));
+        Assert.Null((await adapter.Verify(settings, verify, CancellationToken.None)).Reference);
+        handler.Replies.Enqueue((HttpStatusCode.OK, "{\"data\":{\"code\":100,\"ref_id\":0},\"errors\":[]}"));
+        Assert.Null((await adapter.Verify(settings, verify, CancellationToken.None)).Reference);
+        handler.Replies.Enqueue((HttpStatusCode.OK, "not JSON"));
+        Assert.Null((await adapter.Request(settings, dispatch, CancellationToken.None)).Authority);
+        Assert.Empty(handler.Replies);
     }
 }

@@ -44,6 +44,20 @@ namespace Infrastructure.Migrations
                     b.Property<long?>("DecidedUnix").HasColumnType("bigint");
                     b.Property<int?>("OrderId").HasColumnType("integer");
                     b.Property<long?>("ReservationExpiresUnix").HasColumnType("bigint");
+                    b.Property<Guid?>("PaymentAttemptId").HasColumnType("uuid");
+                    b.Property<int?>("PaymentId").HasColumnType("integer");
+                    b.Property<long?>("GatewayAmount").HasColumnType("bigint");
+                    b.Property<string>("GatewayCurrency").HasMaxLength(3).HasColumnType("character varying(3)");
+                    b.Property<string>("GatewayMerchantHash").HasMaxLength(64).HasColumnType("character varying(64)");
+                    b.Property<string>("GatewayAuthority").HasMaxLength(64).HasColumnType("character varying(64)");
+                    b.Property<string>("GatewayReference").HasMaxLength(64).HasColumnType("character varying(64)");
+                    b.Property<string>("PaymentState").HasMaxLength(24).HasColumnType("character varying(24)");
+                    b.Property<long?>("PaymentStartedUnix").HasColumnType("bigint");
+                    b.Property<long?>("PaymentSettledUnix").HasColumnType("bigint");
+                    b.HasIndex("PaymentAttemptId").IsUnique();
+                    b.HasIndex("PaymentId").IsUnique();
+                    b.HasIndex("GatewayMerchantHash", "GatewayAuthority").IsUnique();
+                    b.HasIndex("GatewayMerchantHash", "GatewayReference").IsUnique();
                     b.HasKey("Id");
                     b.HasIndex("OrderId").IsUnique();
                     b.HasIndex("CustomerId", "ClientId", "IdempotencyKey").IsUnique();
@@ -4151,6 +4165,10 @@ namespace Infrastructure.Migrations
                     b.HasOne("OnlineShop.Domain.Entities.Order", null)
                         .WithMany()
                         .HasForeignKey("OrderId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                    b.HasOne("OnlineShop.Domain.Entities.Payment", null)
+                        .WithMany()
+                        .HasForeignKey("PaymentId")
                         .OnDelete(DeleteBehavior.Restrict);
                 });
 #pragma warning restore 612, 618

@@ -11,7 +11,7 @@ public sealed record CheckoutBinding(int CustomerId, string ClientId, string Gra
 public sealed record PrepareCheckoutRequest(Guid IdempotencyKey, string ExpectedCartRevision, string ExpectedQuoteRevision,
     int ShippingAddressId, int ShippingMethodId, int PaymentMethodId, string? Coupon = null);
 public sealed record CheckoutReceipt(Guid OperationId, string State, string QuoteRevision, decimal FinalPrice,
-    string PriceUnit, long ApprovalExpiresUnix, int? OrderId, long? ReservationExpiresUnix);
+    string PriceUnit, long ApprovalExpiresUnix, int? OrderId, long? ReservationExpiresUnix, string? PaymentState = null);
 public sealed record CheckoutOperationResult(string? Error, CheckoutReceipt? Receipt);
 public sealed record CheckoutReview(CheckoutReceipt Receipt, string ClientId, CheckoutQuote Quote,
     string? AddressName, string? FullAddress, string? City, string? State, string? PostalCode, string? PhoneNumber);
@@ -29,7 +29,7 @@ public sealed class CustomerCheckoutApproval(CustomerCheckoutHandler checkout, C
     {
         var quote = Quote(op);
         var state = op.State == "pending" && !op.CanDecide(Now()) ? "approval_expired" : op.State;
-        return new(op.Id, state, op.QuoteRevision, quote.FinalPrice, quote.PriceUnit, op.ApprovalExpiresUnix, op.OrderId, op.ReservationExpiresUnix);
+        return new(op.Id, state, op.QuoteRevision, quote.FinalPrice, quote.PriceUnit, op.ApprovalExpiresUnix, op.OrderId, op.ReservationExpiresUnix, op.PaymentState);
     }
     private static bool ValidBinding(CheckoutBinding b) => b.CustomerId > 0 &&
         b.ClientId.Length is >= 1 and <= 64 && b.GrantId.Length is >= 1 and <= 100 && b.Resource.Length is >= 1 and <= 500;

@@ -21,6 +21,16 @@ public sealed class CheckoutOperationConfiguration : IEntityTypeConfiguration<Ch
         b.Property(x => x.QuoteJson).IsRequired();
         b.HasIndex(x => new { x.CustomerId, x.ClientId, x.IdempotencyKey }).IsUnique();
         b.HasIndex(x => x.OrderId).IsUnique();
+        b.Property(x => x.GatewayCurrency).HasMaxLength(3);
+        b.Property(x => x.GatewayMerchantHash).HasMaxLength(64);
+        b.Property(x => x.GatewayAuthority).HasMaxLength(64);
+        b.Property(x => x.GatewayReference).HasMaxLength(64);
+        b.Property(x => x.PaymentState).HasMaxLength(24);
+        b.HasIndex(x => x.PaymentAttemptId).IsUnique();
+        b.HasIndex(x => x.PaymentId).IsUnique();
+        b.HasIndex(x => new { x.GatewayMerchantHash, x.GatewayAuthority }).IsUnique();
+        b.HasIndex(x => new { x.GatewayMerchantHash, x.GatewayReference }).IsUnique();
+        b.HasOne<Payment>().WithMany().HasForeignKey(x => x.PaymentId).OnDelete(DeleteBehavior.Restrict);
         b.HasIndex(x => new { x.State, x.ReservationExpiresUnix });
         b.HasOne<Order>().WithMany().HasForeignKey(x => x.OrderId).OnDelete(DeleteBehavior.Restrict);
     }

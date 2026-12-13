@@ -49,6 +49,7 @@ namespace OnlineShop.Infrastructure
             services.AddScoped<global::Application.Capabilities.Customer.CustomerCheckoutHandler>();
             services.AddScoped<global::Application.Capabilities.Customer.CustomerOrderCreation>();
             services.AddScoped<global::Application.Capabilities.Customer.CustomerCheckoutApproval>();
+            services.AddScoped<global::Application.Capabilities.Customer.ManagedCheckoutPayment>();
             services.AddScoped<ICheckoutOperationRepository, CheckoutOperationRepository>();
             services.AddScoped<CheckoutReservationExpiry>();
             services.AddHostedService<CheckoutReservationExpiryWorker>();
@@ -92,6 +93,8 @@ namespace OnlineShop.Infrastructure
             services.AddHostedService<AutoBackupHostedService>();
             services.AddScoped<ISampleSeedService, SampleSeedService>();
             services.AddHttpClient<IPaymentGateway, ZarinpalPaymentGateway>();
+            services.AddHttpClient<ManagedZarinpalGateway>()
+                .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
             services.AddScoped<IProductSpecificationRepository, ProductSpecificationRepository>();
             services.AddScoped<IBlogTagRepository, BlogTagRepository>();
             services.AddScoped<IUserTagRepository, UserTagRepository>();
