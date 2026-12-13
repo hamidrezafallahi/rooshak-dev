@@ -47,7 +47,7 @@ public static class CustomerCheckoutApprovalEndpoints
         "not_found" => 404, "forbidden" => 403, "invalid_request" => 400, "outcome_unknown" => 503, _ => 409
     });
 
-    private static async Task<IResult> Review(Guid id, HttpContext ctx, CustomerCheckoutApproval service)
+    private static async Task<IResult> Review(Guid id, HttpContext ctx, [Microsoft.AspNetCore.Mvc.FromServices] CustomerCheckoutApproval service)
     {
         NoStore(ctx);
         var actor = await Human(ctx);
@@ -66,7 +66,7 @@ public static class CustomerCheckoutApprovalEndpoints
             expires.ToString(System.Globalization.CultureInfo.InvariantCulture), resource, tokenHash);
         return Convert.ToHexString(HMACSHA256.HashData(Encoding.UTF8.GetBytes(secret), Encoding.UTF8.GetBytes(payload))).ToLowerInvariant();
     }
-    private static async Task<IResult> Decide(Guid id, HttpContext ctx, CustomerCheckoutApproval service)
+    private static async Task<IResult> Decide(Guid id, HttpContext ctx, [Microsoft.AspNetCore.Mvc.FromServices] CustomerCheckoutApproval service)
     {
         NoStore(ctx);
         var actor = await Human(ctx);
