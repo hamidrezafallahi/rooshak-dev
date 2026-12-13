@@ -16,6 +16,9 @@ on:
       - 'BackEnd/Application.Tests/CustomerCartTests.cs'
       - 'BackEnd/Infrastructure/Persistence/CustomerCartTransaction.cs'
       - 'BackEnd/Domain/Entities/Cart*.cs'
+      - 'BackEnd/Domain/Entities/Order*.cs'
+      - 'BackEnd/Application/Handler/CommandHandler/OrderCommandsHandler.cs'
+      - 'BackEnd/Domain/Interfaces/IOrderRepository.cs'
       - '.github/workflows/mcp-identity-pr.yml'
 permissions:
   contents: read
