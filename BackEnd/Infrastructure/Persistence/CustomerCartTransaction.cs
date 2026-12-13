@@ -57,6 +57,41 @@ public sealed class CustomerCartTransaction(AppDbContext db) : ICustomerCartTran
         }
     }
 
+    public async Task<OrderCreationResult> CreateOrderAsync(Func<CancellationToken, Task<OrderCreationResult>> operation, CancellationToken ct)
+    {
+        if (!db.Database.IsNpgsql()) throw new InvalidOperationException("Order creation requires PostgreSQL transaction semantics.");
+        var committing = false;
+        try
+        {
+            await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+            var result = await operation(ct);
+            if (result.Error != null)
+            {
+                await tx.RollbackAsync(ct);
+                db.ChangeTracker.Clear();
+                return result;
+            }
+            committing = true;
+            await tx.CommitAsync(ct);
+            return result;
+        }
+        catch (Exception ex) when (IsConflict(ex))
+        {
+            db.ChangeTracker.Clear();
+            return new("checkout_conflict", null);
+        }
+        catch (Exception ex) when (committing && ex is NpgsqlException or OperationCanceledException or TimeoutException)
+        {
+            db.ChangeTracker.Clear();
+            return new("outcome_unknown", null);
+        }
+        catch
+        {
+            db.ChangeTracker.Clear();
+            throw;
+        }
+    }
+
     private static bool IsConflict(Exception ex)
     {
         for (Exception? cause = ex; cause != null; cause = cause.InnerException)

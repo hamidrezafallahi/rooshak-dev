@@ -198,5 +198,72 @@ public sealed class CustomerCartTests
             Assert.False(await db.Orders.AnyAsync(o => o.UserId == firstId || o.UserId == secondId));
             Assert.False(await db.Set<Payment>().AnyAsync(p => p.Order.UserId == firstId || p.Order.UserId == secondId));
         }
+
+        // Shared human checkout now uses the same server-calculated quote, with atomic order/reservation.
+        // Synthetic database only; no background job or gateway is called here.
+        CustomerOrderCreation OrderCreation(AppDbContext db) => new(Checkout(db), new CustomerCartTransaction(db),
+            new CartRepository(db), new CartItemRepository(db), new ProductOfferRepository(db),
+            new DiscountCodeRepository(db), new OrderRepository(db));
+        async Task<OrderCreationResult> Place(int actor, int address, string? code = null)
+        {
+            await using var db = new AppDbContext(options);
+            return await OrderCreation(db).CreateFromHumanStorefront(actor, address, shippingId, paymentId, code, CancellationToken.None);
+        }
+        var freshCart = await Change(firstId, removed.Cart.Revision, CartChange.Add, offerId, 2);
+        Assert.Null(freshCart.Error);
+        Assert.Equal("address_unavailable", (await Place(firstId, foreignAddressId, ownCode)).Error);
+        Assert.Equal("coupon_unavailable", (await Place(firstId, addressId, otherCode)).Error);
+        await using (var db = new AppDbContext(options))
+        {
+            Assert.Equal(10, (await db.ProductOffers.SingleAsync(o => o.Id == offerId)).Inventory);
+            Assert.Equal(0, (await db.DiscountCode.SingleAsync(c => c.Code == ownCode)).UsedCount);
+            Assert.False(await db.Orders.AnyAsync(o => o.UserId == firstId));
+        }
+        // Repeat submission from same cart: one order, one reservation and one redemption.
+        var duplicateOrders = await Task.WhenAll(Place(firstId, addressId, ownCode), Place(firstId, addressId, ownCode));
+        var acceptedOrder = Assert.Single(duplicateOrders.Where(x => x.Error == null));
+        Assert.Contains(Assert.Single(duplicateOrders.Where(x => x.Error != null)).Error, new[] { "checkout_conflict", "cart_invalid" });
+        Assert.NotNull(acceptedOrder.OrderId);
+        await using (var db = new AppDbContext(options))
+        {
+            var storedOrder = await db.Orders.Include(o => o.Items).SingleAsync(o => o.UserId == firstId);
+            Assert.Equal(acceptedOrder.OrderId, storedOrder.Id);
+            Assert.Equal(2000m, storedOrder.TotalPrice);
+            Assert.Equal(60m, storedOrder.ShippingCost);
+            Assert.Equal(380m, storedOrder.DiscountAmount);
+            Assert.Equal(1680m, storedOrder.FinalPrice);
+            Assert.Equal(addressId, storedOrder.ShippingAddressId);
+            Assert.Equal(2, Assert.Single(storedOrder.Items).Quantity);
+            Assert.Equal(8, (await db.ProductOffers.SingleAsync(o => o.Id == offerId)).Inventory);
+            Assert.Equal(1, (await db.DiscountCode.SingleAsync(c => c.Code == ownCode)).UsedCount);
+        }
+        Assert.Empty((await Read(firstId)).Cart!.Items);
+        // Two different customers may each hold five in cart, but only one may reserve from eight remaining.
+        Assert.Null((await Change(firstId, (await Read(firstId)).Cart!.Revision, CartChange.Add, offerId, 5)).Error);
+        Assert.Null((await Change(secondId, (await Read(secondId)).Cart!.Revision, CartChange.Add, offerId, 5)).Error);
+        var competingOrders = await Task.WhenAll(Place(firstId, addressId), Place(secondId, foreignAddressId));
+        Assert.Single(competingOrders.Where(x => x.Error == null));
+        Assert.Contains(Assert.Single(competingOrders.Where(x => x.Error != null)).Error, new[] { "checkout_conflict", "cart_invalid" });
+        await using (var db = new AppDbContext(options))
+        {
+            Assert.Equal(3, (await db.ProductOffers.SingleAsync(o => o.Id == offerId)).Inventory);
+            Assert.Equal(2, await db.Orders.CountAsync(o => o.UserId == firstId || o.UserId == secondId));
+            Assert.Equal(1, (await db.DiscountCode.SingleAsync(c => c.Code == ownCode)).UsedCount);
+            Assert.False(await db.Set<Payment>().AnyAsync(p => p.Order.UserId == firstId || p.Order.UserId == secondId));
+        }
+        // Force a failed transaction AFTER SaveChanges to ensure it is actually rolled back.
+        await using (var db = new AppDbContext(options))
+        {
+            var rolledBack = await new CustomerCartTransaction(db).CreateOrderAsync(async ct =>
+            {
+                var trackedOffer = await db.ProductOffers.SingleAsync(o => o.Id == offerId, ct);
+                trackedOffer.DecreaseInventory(1, firstId);
+                await db.SaveChangesAsync(ct);
+                return new OrderCreationResult("synthetic_failure", null);
+            }, CancellationToken.None);
+            Assert.Equal("synthetic_failure", rolledBack.Error);
+        }
+        await using (var db = new AppDbContext(options))
+            Assert.Equal(3, (await db.ProductOffers.SingleAsync(o => o.Id == offerId)).Inventory);
     }
 }
