@@ -10,7 +10,7 @@ public sealed record CustomerIdentityHealth(string Status, string? ClientId, str
 public static class CustomerIdentityTool
 {
     [McpServerTool(Name = "customer_health", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
-    [Description("Check delegated identity and granted scopes. No customer data or business mutations are exposed yet.")]
+    [Description("Check delegated identity and granted scopes. Read tools require their own granted scopes; no business mutations.")]
     public static async Task<CustomerIdentityHealth> Health(IHttpContextAccessor accessor)
     {
         var http = accessor.HttpContext;
@@ -18,6 +18,6 @@ public static class CustomerIdentityTool
         var authenticated = await http.AuthenticateAsync(OpenIddictValidationAspNetCoreDefaults.AuthenticationScheme);
         var delegation = authenticated.Succeeded && authenticated.Principal != null
             ? await CustomerOAuth.Resolve(http, authenticated.Principal) : null;
-        return delegation is null ? new("forbidden", null, [], false) : new("ok", delegation.ClientId, delegation.Scopes, false);
+        return delegation is null ? new("forbidden", null, [], false) : new("ok", delegation.ClientId, delegation.Scopes, delegation.Scopes.Any(s => s is "customer.profile.read" or "customer.addresses.read" or "customer.orders.read"));
     }
 }
