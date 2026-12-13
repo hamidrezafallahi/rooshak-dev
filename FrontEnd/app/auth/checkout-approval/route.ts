@@ -33,7 +33,7 @@ function config() {
 type Config = NonNullable<ReturnType<typeof config>>;
 type Receipt = { operationId: string; state: string; quoteRevision: string; finalPrice: string; priceUnit: string; approvalExpiresUnix: number; orderId: number | null };
 type Review = {
-  receipt: Receipt; clientId: string; addressName: string | null; fullAddress: string | null; city: string | null; state: string | null;
+  receipt: Receipt; clientId: string; addressName: string | null; fullAddress: string | null; city: string | null; state: string | null; postalCode: string | null; phoneNumber: string | null;
   quote: { items: {name: string; variantName: string | null; variantValue: string | null; quantity: number; unitPrice: string}[];
     merchandiseSubtotal: string; productDiscount: string; couponDiscount: string; shippingCost: string; finalPrice: string;
     shippingMethodTitle: string; paymentMethodTitle: string; priceUnit: string; };
@@ -76,7 +76,7 @@ export async function GET(req: Request) {
     if (r.receipt.operationId!==id || !digest.test(r.receipt.quoteRevision)) return html('پاسخ نامعتبر.',502);
     if (r.receipt.state!=='pending') return receiptPage(r.receipt);
     const q = r.quote;
-    return html(`<p>درخواست کلاینت <code>${esc(r.clientId)}</code></p><p>آدرس ارسال: ${esc(r.addressName)}، ${esc(r.state)}، ${esc(r.city)}، ${esc(r.fullAddress)}</p><ul>${q.items.map(i=>`<li>${esc(i.name)} ${esc(i.variantName)} ${esc(i.variantValue)} — تعداد ${esc(i.quantity)} — قیمت واحد ${esc(i.unitPrice)} تومان</li>`).join('')}</ul><p>روش ارسال: ${esc(q.shippingMethodTitle)} / روش پرداخت: ${esc(q.paymentMethodTitle)}</p><p>محصولات: ${esc(q.merchandiseSubtotal)}؛ تخفیف محصولات: ${esc(q.productDiscount)}؛ تخفیف کوپن: ${esc(q.couponDiscount)}؛ ارسال: ${esc(q.shippingCost)} تومان</p><p><strong>مبلغ نهایی: ${esc(q.finalPrice)} تومان</strong></p><p>تأیید، سفارش را ثبت و موجودی را برای ۱۵ دقیقه رزرو می‌کند؛ پرداخت انجام نمی‌شود.</p>${data.commitEnabled?form(cfg,access,r.receipt,'approve','تأیید و ثبت سفارش'):'<p>ثبت سفارش در این محیط غیرفعال است.</p>'}${form(cfg,access,r.receipt,'deny','رد درخواست')}`);
+    return html(`<p>درخواست کلاینت <code>${esc(r.clientId)}</code></p><p>آدرس ارسال: ${esc(r.addressName)}، ${esc(r.state)}، ${esc(r.city)}، ${esc(r.fullAddress)} — کد پستی: ${esc(r.postalCode)} — تماس: ${esc(r.phoneNumber)}</p><ul>${q.items.map(i=>`<li>${esc(i.name)} ${esc(i.variantName)} ${esc(i.variantValue)} — تعداد ${esc(i.quantity)} — قیمت واحد ${esc(i.unitPrice)} تومان</li>`).join('')}</ul><p>روش ارسال: ${esc(q.shippingMethodTitle)} / روش پرداخت: ${esc(q.paymentMethodTitle)}</p><p>محصولات: ${esc(q.merchandiseSubtotal)}؛ تخفیف محصولات: ${esc(q.productDiscount)}؛ تخفیف کوپن: ${esc(q.couponDiscount)}؛ ارسال: ${esc(q.shippingCost)} تومان</p><p><strong>مبلغ نهایی: ${esc(q.finalPrice)} تومان</strong></p><p>تأیید، سفارش را ثبت و موجودی را برای ۱۵ دقیقه رزرو می‌کند؛ پرداخت انجام نمی‌شود.</p>${data.commitEnabled?form(cfg,access,r.receipt,'approve','تأیید و ثبت سفارش'):'<p>ثبت سفارش در این محیط غیرفعال است.</p>'}${form(cfg,access,r.receipt,'deny','رد درخواست')}`);
   } catch { return html('وضعیت در دسترس نیست؛ دوباره همین درخواست را بررسی کنید.',503); }
 }
 export async function POST(req: Request) {

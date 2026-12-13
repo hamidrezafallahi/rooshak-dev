@@ -65,10 +65,10 @@ public static class CustomerCheckoutApprovalEndpoints
             {
                 receipt = new { r.OperationId, r.State, r.QuoteRevision, finalPrice = Money(r.FinalPrice), r.PriceUnit,
                     r.ApprovalExpiresUnix, r.OrderId, r.ReservationExpiresUnix },
-                review.ClientId, review.AddressName, review.FullAddress, review.City, review.State,
+                review.ClientId, review.AddressName, review.FullAddress, review.City, review.State, review.PostalCode, review.PhoneNumber,
                 quote = new
                 {
-                    items = q.Items.Select(i => new { i.Name, i.VariantName, i.VariantValue, i.Quantity, unitPrice = Money(i.UnitPrice) }),
+                    items = q.Items.Select(i => new { i.Name, i.VariantName, i.VariantValue, i.Quantity, unitPrice = i.UnitPrice.ToString("G29", System.Globalization.CultureInfo.InvariantCulture) }),
                     merchandiseSubtotal = Money(q.MerchandiseSubtotal), productDiscount = Money(q.ProductDiscount),
                     couponDiscount = Money(q.CouponDiscount), shippingCost = Money(q.ShippingCost), finalPrice = Money(q.FinalPrice),
                     q.ShippingMethodTitle, q.PaymentMethodTitle, q.PriceUnit

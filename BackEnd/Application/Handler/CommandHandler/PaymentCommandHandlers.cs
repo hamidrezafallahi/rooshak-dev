@@ -34,7 +34,8 @@ namespace Application.Handler.CommandHandler
 
             // Check an existing order before the ledger fence; do not allow predicted future order IDs.
             var order = await _orders.GetByIdAsync(request.OrderId);
-            if (order == null || order.UserId != userId) return ServiceResult<IdDto>.Failed("order_not_found");
+            if (order == null || (order.UserId != userId && _accessor.HttpContext?.User.IsInRole("Admin") != true &&
+                _accessor.HttpContext?.User.IsInRole("SuperAdmin") != true)) return ServiceResult<IdDto>.Failed("order_not_found");
             if (await _checkoutLedger.Query().AnyAsync(o => o.OrderId == request.OrderId, cancellationToken))
                 return ServiceResult<IdDto>.Failed("managed_checkout");
             var payment = Payment.Create(request.OrderId, request.Amount, request.PaymentMethodId, userId.Value);

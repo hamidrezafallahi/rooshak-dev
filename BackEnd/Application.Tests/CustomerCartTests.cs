@@ -40,6 +40,12 @@ public sealed class CustomerCartTests
             {
                 await db.Database.ExecuteSqlRawAsync("DROP TABLE \"CheckoutOperations\"");
                 var migration = new global::Infrastructure.Migrations.CustomerCheckoutOperations();
+                var reviewSql = db.GetService<IMigrator>().GenerateScript("20261117081855_ProductImageOriginalUrl",
+                    "20261213070000_CustomerCheckoutOperations", MigrationsSqlGenerationOptions.Idempotent);
+                Assert.Contains("CREATE TABLE", reviewSql, StringComparison.OrdinalIgnoreCase);
+                Assert.Contains("CheckoutOperations", reviewSql);
+                var sqlPath = Environment.GetEnvironmentVariable("ROOSHAK_CHECKOUT_MIGRATION_SQL_PATH");
+                if (!string.IsNullOrWhiteSpace(sqlPath)) await File.WriteAllTextAsync(sqlPath, reviewSql);
                 var commands = db.GetService<IMigrationsSqlGenerator>().Generate(migration.UpOperations, db.Model);
                 foreach (var command in commands) await db.Database.ExecuteSqlRawAsync(command.CommandText);
                 await ddl.CommitAsync();
@@ -398,6 +404,28 @@ public sealed class CustomerCartTests
             var expiredOrder = await db.Orders.SingleAsync(o => o.Id == committedReceipt.OrderId);
             Assert.Equal(OnlineShop.Domain.Enums.OrderStatus.Cancelled, expiredOrder.Status);
             Assert.False(await db.Set<Payment>().AnyAsync(p => p.Order.UserId == firstId || p.Order.UserId == secondId));
+        }
+        // A synthetic payment row stands for an uncertain external result: expiry must not release stock.
+        var uncertainCart = (await Change(firstId, (await Read(firstId)).Cart!.Revision, CartChange.Add, offerId, 1)).Cart!;
+        var uncertainQuote = (await Quote(uncertainCart.Revision, addressId, shippingId, paymentId)).Quote!;
+        var uncertainRequest = new PrepareCheckoutRequest(Guid.NewGuid(), uncertainCart.Revision, uncertainQuote.QuoteRevision,
+            addressId, shippingId, paymentId);
+        var uncertainPending = (await Prepare(uncertainRequest)).Receipt!;
+        var uncertainReceipt = (await Decide(uncertainPending.OperationId, uncertainPending.QuoteRevision, true)).Receipt!;
+        await using (var db = new AppDbContext(options))
+        {
+            // Direct fixture insert only; no payment handler/gateway/network call.
+            db.Set<Payment>().Add(Payment.Create(uncertainReceipt.OrderId!.Value, uncertainReceipt.FinalPrice, paymentId, firstId));
+            await db.SaveChangesAsync();
+        }
+        await using (var db = new AppDbContext(options))
+            Assert.Equal("reconcile_required", await new CheckoutReservationExpiry(db, new CustomerCartTransaction(db))
+                .Release(uncertainReceipt.OperationId, uncertainReceipt.ReservationExpiresUnix!.Value, CancellationToken.None));
+        Assert.Equal("reconcile_required", (await Status(uncertainReceipt.OperationId)).Receipt!.State);
+        await using (var db = new AppDbContext(options))
+        {
+            Assert.Equal(2, (await db.ProductOffers.SingleAsync(o => o.Id == offerId)).Inventory);
+            Assert.Equal(OnlineShop.Domain.Enums.OrderStatus.Pending, (await db.Orders.SingleAsync(o => o.Id == uncertainReceipt.OrderId)).Status);
         }
     }
 }

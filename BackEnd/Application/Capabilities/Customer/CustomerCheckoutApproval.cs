@@ -14,7 +14,7 @@ public sealed record CheckoutReceipt(Guid OperationId, string State, string Quot
     string PriceUnit, long ApprovalExpiresUnix, int? OrderId, long? ReservationExpiresUnix);
 public sealed record CheckoutOperationResult(string? Error, CheckoutReceipt? Receipt);
 public sealed record CheckoutReview(CheckoutReceipt Receipt, string ClientId, CheckoutQuote Quote,
-    string? AddressName, string? FullAddress, string? City, string? State);
+    string? AddressName, string? FullAddress, string? City, string? State, string? PostalCode, string? PhoneNumber);
 public sealed record CheckoutReviewResult(string? Error, CheckoutReview? Review);
 
 public sealed class CustomerCheckoutApproval(CustomerCheckoutHandler checkout, CustomerOrderCreation creation,
@@ -106,16 +106,16 @@ public sealed class CustomerCheckoutApproval(CustomerCheckoutHandler checkout, C
             if (!await Active(customerId, token)) return new("forbidden", null);
             var op = await ledger.Query().AsNoTracking().SingleOrDefaultAsync(o => o.Id == id && o.CustomerId == customerId, token);
             if (op == null) return new("not_found", null);
-            if (!op.CanDecide(Now())) return new(null, new(Receipt(op), op.ClientId, Quote(op), null, null, null, null));
+            if (!op.CanDecide(Now())) return new(null, new(Receipt(op), op.ClientId, Quote(op), null, null, null, null, null, null));
             if (!await liveGrant(Binding(op), token)) return new("forbidden", null);
             var request = await Request(op, token);
             if (request == null) return new("quote_conflict", null);
             var fresh = await checkout.QuoteWithinTransaction(request, token);
             if (fresh.Error != null || fresh.Quote?.QuoteRevision != op.QuoteRevision) return new("quote_conflict", null);
             var address = await addresses.Query(a => a.Id == op.AddressId && a.UserId == customerId && a.IsActive && !a.IsDeleted)
-                .Select(a => new { a.Name, a.FullAddress, a.City, a.State }).SingleOrDefaultAsync(token);
+                .Select(a => new { a.Name, a.FullAddress, a.City, a.State, a.PostalCode, a.PhoneNumber }).SingleOrDefaultAsync(token);
             return address == null ? new("quote_conflict", null) : new(null, new(Receipt(op), op.ClientId, fresh.Quote!,
-                address.Name, address.FullAddress, address.City, address.State));
+                address.Name, address.FullAddress, address.City, address.State, address.PostalCode, address.PhoneNumber));
         }, e => new(e, null), ct);
 
     // This method is not exposed as MCP or as a public MediatR command. The API must verify
