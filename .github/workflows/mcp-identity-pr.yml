@@ -23,6 +23,7 @@ on:
       - 'BackEnd/Infrastructure/Persistence/CheckoutReservationExpiry.cs'
       - 'BackEnd/Infrastructure/Persistence/Configurations/CheckoutOperationConfiguration.cs'
       - 'BackEnd/Infrastructure/Migrations/*CustomerCheckoutOperations*.cs'
+      - 'BackEnd/Infrastructure/Migrations/*ManagedCheckoutPayment*.cs'
       - 'BackEnd/Infrastructure/Migrations/AppDbContextModelSnapshot.cs'
       - 'BackEnd/Application/Handler/CommandHandler/PaymentCommandHandlers.cs'
       - 'BackEnd/Application/Handler/CommandHandler/OrderCommandsHandler.cs'

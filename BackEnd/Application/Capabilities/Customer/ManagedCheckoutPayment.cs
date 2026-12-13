@@ -69,7 +69,7 @@ public sealed class ManagedCheckoutPayment(ICustomerCartTransaction tx, ICheckou
     private async Task<Order?> ExactOrderCore(CheckoutOperation op, CheckoutQuote q, CancellationToken ct)
     {
         var order = await orders.Query(o => o.Id == op.OrderId && o.UserId == op.CustomerId && o.IsActive && !o.IsDeleted)
-            .Include(o => o.Items).SingleOrDefaultAsync(ct);
+            .Include(o => o.Items).Include(o => o.Payments).SingleOrDefaultAsync(ct);
         if (order == null || order.Status != OrderStatus.Pending || order.FinalPrice != q.FinalPrice ||
             order.TotalPrice != q.MerchandiseSubtotal || order.ShippingCost != q.ShippingCost ||
             order.DiscountAmount != q.ProductDiscount + q.CouponDiscount || order.ShippingAddressId != op.AddressId ||
@@ -115,7 +115,7 @@ public sealed class ManagedCheckoutPayment(ICustomerCartTransaction tx, ICheckou
             if (!await methods.Query(m => m.Id == op.PaymentMethodId && m.IsOnline && m.IsActive && !m.IsDeleted &&
                 m.Code == identity.MethodCode).AnyAsync(token)) return Fail("payment_method_unavailable");
             var order = await ExactOrder(op, q, token);
-            if (order == null || await payments.Query(p => p.OrderId == op.OrderId).AnyAsync(token)) return Fail("reconcile_required");
+            if (order == null || order.Payments.Count != 0) return Fail("reconcile_required");
             var payment = Payment.Create(order.Id, q.FinalPrice, op.PaymentMethodId, actor);
             await payments.AddAsync(payment);
             await payments.SaveChangesAsync(token);
@@ -193,7 +193,8 @@ public sealed class ManagedCheckoutPayment(ICustomerCartTransaction tx, ICheckou
                 return Fail("reconcile_required");
             var order = await ExactOrder(op, q, token);
             var payment = await ExactPayment(op, q, token);
-            if (order == null || payment == null || payment.TransactionId != authority) return Fail("reconcile_required");
+            if (order == null || payment == null || payment.TransactionId != authority ||
+                order.Payments.Count != 1 || order.Payments.Single().Id != payment.Id) return Fail("reconcile_required");
             if (!ValidReference(answer.Reference))
             {
                 op.MarkPaymentUnknown();
