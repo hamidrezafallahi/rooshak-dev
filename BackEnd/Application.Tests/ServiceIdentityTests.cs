@@ -31,6 +31,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Claims;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using Xunit;
@@ -53,10 +54,14 @@ public sealed class ServiceIdentityTests
         return b;
     }
 
-    [Fact]
-    public void Identity_and_service_are_disabled_by_default()
+    [Theory]
+    [InlineData("Development", false)]
+    [InlineData("Production", false)]
+    [InlineData("Production", true)]
+    public void Identity_and_service_are_disabled_by_default(string environment, bool productionOptIn)
     {
-        var b = Builder();
+        var b = Builder(environment);
+        b.Configuration["AgentInterface:ProductionEnabled"] = productionOptIn.ToString();
         b.Configuration["ServiceIdentity:Enabled"] = "false";
         b.Configuration["AgentInterface:ServiceEnabled"] = "false";
         Assert.False(b.Services.AddServiceIdentity(b.Configuration, b.Environment));
@@ -65,11 +70,38 @@ public sealed class ServiceIdentityTests
         Assert.Throws<InvalidOperationException>(() => b.Services.AddServiceIdentity(b.Configuration, b.Environment));
     }
 
-    [Fact]
-    public void Production_and_shared_database_and_invalid_issuer_are_rejected()
+    [Theory]
+    [InlineData("Production", null)]
+    [InlineData("Production", "false")]
+    [InlineData("Custom", "true")]
+    public void Identity_activation_without_production_opt_in_or_in_custom_environment_is_rejected(string environment, string? optIn)
     {
-        var prod = Builder("Production");
-        Assert.Throws<InvalidOperationException>(() => prod.Services.AddServiceIdentity(prod.Configuration, prod.Environment));
+        var b = Builder(environment);
+        if (optIn is not null) b.Configuration["AgentInterface:ProductionEnabled"] = optIn;
+        Assert.Contains("explicit Production activation", Assert.Throws<InvalidOperationException>(() => b.Services.AddServiceIdentity(b.Configuration, b.Environment)).Message);
+    }
+
+    [Fact]
+    public void Production_opt_in_preserves_identity_database_issuer_and_certificate_guards()
+    {
+        var b = Builder(Environments.Production);
+        b.Configuration["AgentInterface:ProductionEnabled"] = "true";
+        var missing = Assert.Throws<InvalidOperationException>(() => b.Services.AddServiceIdentity(b.Configuration, b.Environment));
+        Assert.Contains("Signing certificate path", missing.Message);
+        using var certificates = new ProductionCertificates(b.Configuration);
+        b.Configuration["ServiceIdentity:EncryptionCertificatePath"] = b.Configuration["ServiceIdentity:SigningCertificatePath"];
+        var duplicate = Assert.Throws<InvalidOperationException>(() => b.Services.AddServiceIdentity(b.Configuration, b.Environment));
+        Assert.Contains("certificates must differ", duplicate.Message);
+        b.Configuration["ConnectionStrings:DefaultConnection"] = b.Configuration["ConnectionStrings:ServiceIdentity"];
+        Assert.Contains("separate database", Assert.Throws<InvalidOperationException>(() => b.Services.AddServiceIdentity(b.Configuration, b.Environment)).Message);
+        b.Configuration["ConnectionStrings:DefaultConnection"] = null;
+        b.Configuration["ServiceIdentity:Issuer"] = "http://localhost/api/service-identity/";
+        Assert.Contains("HTTPS issuer", Assert.Throws<InvalidOperationException>(() => b.Services.AddServiceIdentity(b.Configuration, b.Environment)).Message);
+    }
+
+    [Fact]
+    public void Shared_database_and_invalid_issuer_are_rejected_in_development()
+    {
         var b = Builder();
         b.Configuration["ConnectionStrings:DefaultConnection"] = b.Configuration["ConnectionStrings:ServiceIdentity"];
         Assert.Throws<InvalidOperationException>(() => b.Services.AddServiceIdentity(b.Configuration, b.Environment));
@@ -91,6 +123,30 @@ public sealed class ServiceIdentityTests
         Assert.Throws<InvalidOperationException>(() => ServiceClientProvisioning.CreateDescriptor("customer-fixture", secret, [ServiceIdentityPolicies.ReadScope], resource));
     }
 
+    private sealed class ProductionCertificates : IDisposable
+    {
+        private readonly string directory = Directory.CreateTempSubdirectory("rooshak-mcp-ci-").FullName;
+
+        public ProductionCertificates(IConfiguration configuration)
+        {
+            var password = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+            foreach (var name in new[] { "Signing", "Encryption" })
+            {
+                using var rsa = RSA.Create(2048);
+                var request = new CertificateRequest($"CN=rooshak-ci-{name}", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+                request.CertificateExtensions.Add(new X509KeyUsageExtension(
+                    name == "Signing" ? X509KeyUsageFlags.DigitalSignature : X509KeyUsageFlags.KeyEncipherment, true));
+                using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddHours(1));
+                var path = Path.Combine(directory, name + ".pfx");
+                File.WriteAllBytes(path, certificate.Export(X509ContentType.Pfx, password));
+                configuration[$"ServiceIdentity:{name}CertificatePath"] = path;
+                configuration[$"ServiceIdentity:{name}CertificatePassword"] = password;
+            }
+        }
+
+        public void Dispose() => Directory.Delete(directory, recursive: true);
+    }
+
     [Fact]
     public async Task Actual_oauth_sdk_and_revocation_on_disposable_postgres()
     {
@@ -100,7 +156,10 @@ public sealed class ServiceIdentityTests
         var parsed = new NpgsqlConnectionStringBuilder(connection);
         Assert.Contains(parsed.Host, new[] { "127.0.0.1", "localhost" });
         Assert.Equal("rooshak_identity_ci", parsed.Database);
-        var b = Builder();
+        // Exercise the real protected resource in isolated Production mode, with no live credentials.
+        var b = Builder(Environments.Production);
+        b.Configuration["AgentInterface:ProductionEnabled"] = "true";
+        using var certificates = new ProductionCertificates(b.Configuration);
         b.Configuration["ConnectionStrings:ServiceIdentity"] = connection;
         b.Configuration["AgentInterface:Enabled"] = "true";
         b.Configuration["AgentInterface:PublicOrigin"] = "https://localhost/";

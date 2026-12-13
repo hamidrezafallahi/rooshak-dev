@@ -41,8 +41,10 @@ public static class ServiceIdentityHosting
                 throw new InvalidOperationException("Workload MCP requires service identity.");
             return false;
         }
-        if (!environment.IsDevelopment() && !environment.IsStaging())
-            throw new InvalidOperationException("Service identity is restricted to Development/Staging.");
+        // The same operator gate applies to the OAuth host, including provisioning.
+        if (!environment.IsDevelopment() && !environment.IsStaging() &&
+            !(environment.IsProduction() && configuration.GetValue<bool>("AgentInterface:ProductionEnabled")))
+            throw new InvalidOperationException("Service identity requires Development/Staging or explicit Production activation.");
         var connection = configuration.GetConnectionString("ServiceIdentity");
         if (string.IsNullOrWhiteSpace(connection))
             throw new InvalidOperationException("A dedicated ServiceIdentity connection string is required.");
