@@ -74,6 +74,14 @@ public class DiscountCode : BaseEntity
     }
 
 
+    // Only the durable reservation expiry transaction may undo its own recorded redemption.
+    public void ReleaseReservationUse(int currentUserId)
+    {
+        if (UsedCount <= 0) throw new DomainException("No coupon reservation to release.");
+        UsedCount--;
+        MarkUpdated(currentUserId);
+    }
+
     public void Use(int currentUserId)
     {
         if (!IsValid)

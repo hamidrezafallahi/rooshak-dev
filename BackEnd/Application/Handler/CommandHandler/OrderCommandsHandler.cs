@@ -20,7 +20,8 @@ using OnlineShop.Domain.Interfaces;
             IHttpContextAccessor _accessor,
             IDiscountCodeRepository _dcRepo,
             ICartRepository _cartRepo,
-            CustomerOrderCreation _checkout) :
+            CustomerOrderCreation _checkout,
+            ICheckoutOperationRepository _checkoutLedger) :
         IRequestHandler<CheckoutCartCommand, ServiceResult<OrderIdDto>>,
         IRequestHandler<DeleteOrderCommand, ServiceResult<IdDto>>,
         IRequestHandler<DeleteOrderItemCommand, ServiceResult<IdDto>>,
@@ -37,6 +38,10 @@ using OnlineShop.Domain.Interfaces;
         IRequestHandler<RemoveDiscountCodeCommand, ServiceResult<IdDto>>
     {
 
+
+    // Managed MCP reservations are immutable from legacy mutation paths until 06C.
+    private Task<bool> IsManaged(int orderId, CancellationToken ct) =>
+        _checkoutLedger.Query().AnyAsync(o => o.OrderId == orderId, ct);
 
     public async Task<ServiceResult<OrderIdDto>> Handle(CheckoutCartCommand request, CancellationToken cancellationToken)
     {
@@ -60,6 +65,7 @@ using OnlineShop.Domain.Interfaces;
             var order = await _repo.GetByIdAsync(request.Id);
             if (order == null)
                 return ServiceResult<IdDto>.Failed("سفارش موردنظر پیدا نشد.");
+            if (await IsManaged(order.Id, cancellationToken)) return ServiceResult<IdDto>.Failed("managed_checkout");
             order.Delete(userId.Value);
         await _repo.SaveChangesAsync(cancellationToken);
             return ServiceResult<IdDto>.Ok(new IdDto { Id = order.Id });
@@ -72,6 +78,7 @@ using OnlineShop.Domain.Interfaces;
         var order = await _itemRepo.GetByIdAsync(request.Id);
         if (order == null)
             return ServiceResult<IdDto>.Failed("سفارش موردنظر پیدا نشد.");
+        if (await IsManaged(order.OrderId, cancellationToken)) return ServiceResult<IdDto>.Failed("managed_checkout");
         order.Delete(userId.Value);
         await _itemRepo.SaveChangesAsync(cancellationToken);
         return ServiceResult<IdDto>.Ok(new IdDto { Id = order.Id });
@@ -84,6 +91,7 @@ using OnlineShop.Domain.Interfaces;
         var order = await _repo.GetByIdAsync(request.Id);
         if (order == null)
             return ServiceResult<IdDto>.Failed("سفارش موردنظر پیدا نشد.");
+            if (await IsManaged(order.Id, cancellationToken)) return ServiceResult<IdDto>.Failed("managed_checkout");
 
         order.SetActive(request.IsActive, userId.Value);
         await _repo.SaveChangesAsync(cancellationToken);
@@ -98,6 +106,7 @@ using OnlineShop.Domain.Interfaces;
         var orderItem = await _itemRepo.GetByIdAsync(request.Id);
         if (orderItem == null)
             return ServiceResult<IdDto>.Failed("این کالا در سفارش پیدا نشد.");
+        if (await IsManaged(orderItem.OrderId, cancellationToken)) return ServiceResult<IdDto>.Failed("managed_checkout");
 
         orderItem.SetActive(!orderItem.IsActive, userId.Value);
         await _itemRepo.SaveChangesAsync(cancellationToken);
@@ -109,6 +118,7 @@ using OnlineShop.Domain.Interfaces;
             var userId = _accessor.HttpContext.GetUserId();
             if (userId == null)
                 return ServiceResult<IdDto>.Unauthorized();
+            if (await IsManaged(request.OrderId, cancellationToken)) return ServiceResult<IdDto>.Failed("managed_checkout");
             var result = await _repo.AddItemToOrderAsync(request.OrderId, request.ProductOfferId, request.Quantity, userId.Value);
             if (result == null) return ServiceResult<IdDto>.Failed("سفارش موردنظر پیدا نشد.");
             await _repo.SaveChangesAsync(cancellationToken);
@@ -121,6 +131,7 @@ using OnlineShop.Domain.Interfaces;
                 return ServiceResult<IdDto>.Unauthorized();
             var order = await _repo.GetOrderWithItemsAsync(request.OrderId);
             if (order == null) return ServiceResult<IdDto>.Failed("سفارش موردنظر پیدا نشد.");
+            if (await IsManaged(order.Id, cancellationToken)) return ServiceResult<IdDto>.Failed("managed_checkout");
 
             order.RemoveItem(request.ProductId, userId.Value);
 
@@ -135,6 +146,7 @@ using OnlineShop.Domain.Interfaces;
             var order = await _repo.GetOrderWithItemsAsync(request.OrderId);
             if (order == null)
                 return ServiceResult<IdDto>.Failed("سفارش موردنظر پیدا نشد.");
+            if (await IsManaged(order.Id, cancellationToken)) return ServiceResult<IdDto>.Failed("managed_checkout");
 
             order.Confirm(userId.Value);
 
@@ -148,6 +160,7 @@ using OnlineShop.Domain.Interfaces;
                 return ServiceResult<IdDto>.Unauthorized();
             var order = await _repo.GetByIdAsync(request.OrderId);
             if (order == null) return ServiceResult<IdDto>.Failed("سفارش موردنظر پیدا نشد.");
+            if (await IsManaged(order.Id, cancellationToken)) return ServiceResult<IdDto>.Failed("managed_checkout");
 
             order.Pay(userId.Value);
             var cart = await _cartRepo.GetUserCartAsync(userId.Value);
@@ -163,6 +176,7 @@ using OnlineShop.Domain.Interfaces;
                 return ServiceResult<IdDto>.Unauthorized();
             var order = await _repo.GetByIdAsync(request.OrderId);
             if (order == null) return ServiceResult<IdDto>.Failed("سفارش موردنظر پیدا نشد.");
+            if (await IsManaged(order.Id, cancellationToken)) return ServiceResult<IdDto>.Failed("managed_checkout");
             order.Cancel(userId.Value);
             await _repo.SaveChangesAsync(cancellationToken);
             return ServiceResult<IdDto>.Ok(new IdDto { Id = order.Id });
@@ -174,6 +188,7 @@ using OnlineShop.Domain.Interfaces;
                 return ServiceResult<IdDto>.Unauthorized();
             var order = await _repo.GetByIdAsync(request.OrderId);
             if (order == null) return ServiceResult<IdDto>.Failed("سفارش موردنظر پیدا نشد.");
+            if (await IsManaged(order.Id, cancellationToken)) return ServiceResult<IdDto>.Failed("managed_checkout");
             order.Ship(userId.Value);
             await _repo.SaveChangesAsync(cancellationToken);
             return ServiceResult<IdDto>.Ok(new IdDto { Id = order.Id });
@@ -186,6 +201,7 @@ using OnlineShop.Domain.Interfaces;
                 return ServiceResult<IdDto>.Unauthorized();
             var order = await _repo.GetByIdAsync(request.OrderId);
             if (order == null) return ServiceResult<IdDto>.Failed("سفارش موردنظر پیدا نشد.");
+            if (await IsManaged(order.Id, cancellationToken)) return ServiceResult<IdDto>.Failed("managed_checkout");
             order.Deliver(userId.Value);
             await _repo.SaveChangesAsync(cancellationToken);
             return ServiceResult<IdDto>.Ok(new IdDto { Id = order.Id });
@@ -195,6 +211,7 @@ using OnlineShop.Domain.Interfaces;
             var order = await _repo.GetByIdAsync(request.OrderId);
             if (order == null)
                 return ServiceResult<IdDto>.Failed("سفارش موردنظر پیدا نشد.");
+            if (await IsManaged(order.Id, cancellationToken)) return ServiceResult<IdDto>.Failed("managed_checkout");
 
             var discount = await _dcRepo.GetByIdAsync(request.DiscountCodeId);
             if (discount == null || !discount.IsValid)
@@ -214,6 +231,7 @@ using OnlineShop.Domain.Interfaces;
             var order = await _repo.GetByIdAsync(request.OrderId);
             if (order == null)
                 return ServiceResult<IdDto>.Failed("سفارش موردنظر پیدا نشد.");
+            if (await IsManaged(order.Id, cancellationToken)) return ServiceResult<IdDto>.Failed("managed_checkout");
             order.RemoveDiscountCode(request.CurrentUserId);
             await _repo.SaveChangesAsync(cancellationToken);
             return ServiceResult<IdDto>.Ok(new IdDto { Id = order.Id });

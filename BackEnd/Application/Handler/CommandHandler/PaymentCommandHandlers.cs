@@ -6,6 +6,7 @@ using Common;
 using Domain.Enums.Domain.Enums;
 using MediatR;
 using Microsoft.AspNetCore.Http;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using OnlineShop.Domain.Entities;
 using OnlineShop.Domain.Enums;
@@ -14,7 +15,7 @@ using OnlineShop.Domain.Interfaces;
 namespace Application.Handler.CommandHandler
 {
     // ========================= Payment Command Handlers =========================
-    public class PaymentCommandHandlers(IPaymentRepository _repo, IHttpContextAccessor _accessor) :
+    public class PaymentCommandHandlers(IPaymentRepository _repo, IHttpContextAccessor _accessor, ICheckoutOperationRepository _checkoutLedger) :
         IRequestHandler<CreatePaymentCommand, ServiceResult<IdDto>>,
         IRequestHandler<MarkPaymentAsPaidCommand, ServiceResult<IdDto>>,
         IRequestHandler<MarkPaymentAsFailedCommand, ServiceResult<IdDto>>,
@@ -31,6 +32,8 @@ namespace Application.Handler.CommandHandler
             if (userId == null)
                 return ServiceResult<IdDto>.Unauthorized();
 
+            if (await _checkoutLedger.Query().AnyAsync(o => o.OrderId == request.OrderId, cancellationToken))
+                return ServiceResult<IdDto>.Failed("managed_checkout");
             var payment = Payment.Create(request.OrderId, request.Amount, request.PaymentMethodId, userId.Value);
             await _repo.AddAsync(payment);
             await _repo.SaveChangesAsync(cancellationToken);
@@ -46,6 +49,7 @@ namespace Application.Handler.CommandHandler
 
             var payment = await _repo.GetByIdAsync(request.PaymentId);
             if (payment == null) return ServiceResult<IdDto>.Failed("پرداخت موردنظر پیدا نشد.");
+            if (await _checkoutLedger.Query().AnyAsync(o => o.OrderId == payment.OrderId, cancellationToken)) return ServiceResult<IdDto>.Failed("managed_checkout");
 
             payment.MarkAsPaid(request.TransactionId, userId.Value);
             await _repo.SaveChangesAsync(cancellationToken);
@@ -61,6 +65,7 @@ namespace Application.Handler.CommandHandler
 
             var payment = await _repo.GetByIdAsync(request.PaymentId);
             if (payment == null) return ServiceResult<IdDto>.Failed("پرداخت موردنظر پیدا نشد.");
+            if (await _checkoutLedger.Query().AnyAsync(o => o.OrderId == payment.OrderId, cancellationToken)) return ServiceResult<IdDto>.Failed("managed_checkout");
 
             payment.MarkAsFailed(request.TransactionId, userId.Value);
             await _repo.SaveChangesAsync(cancellationToken);
@@ -76,6 +81,7 @@ namespace Application.Handler.CommandHandler
 
             var payment = await _repo.GetByIdAsync(request.PaymentId);
             if (payment == null) return ServiceResult<IdDto>.Failed("پرداخت موردنظر پیدا نشد.");
+            if (await _checkoutLedger.Query().AnyAsync(o => o.OrderId == payment.OrderId, cancellationToken)) return ServiceResult<IdDto>.Failed("managed_checkout");
 
             payment.Cancel(userId.Value);
             await _repo.SaveChangesAsync(cancellationToken);
@@ -90,6 +96,7 @@ namespace Application.Handler.CommandHandler
 
             var payment = await _repo.GetByIdAsync(request.Id);
             if (payment == null) return ServiceResult<IdDto>.Failed("پرداخت موردنظر پیدا نشد.");
+            if (await _checkoutLedger.Query().AnyAsync(o => o.OrderId == payment.OrderId, cancellationToken)) return ServiceResult<IdDto>.Failed("managed_checkout");
 
             payment.SetActive(request.IsActive, userId.Value);
             await _repo.SaveChangesAsync(cancellationToken);
@@ -105,6 +112,7 @@ namespace Application.Handler.CommandHandler
 
             var payment = await _repo.GetByIdAsync(request.PaymentId);
             if (payment == null) return ServiceResult<IdDto>.Failed("پرداخت موردنظر پیدا نشد.");
+            if (await _checkoutLedger.Query().AnyAsync(o => o.OrderId == payment.OrderId, cancellationToken)) return ServiceResult<IdDto>.Failed("managed_checkout");
 
             payment.Delete(userId.Value);
             await _repo.SaveChangesAsync(cancellationToken);
@@ -119,7 +127,8 @@ namespace Application.Handler.CommandHandler
             IPaymentRepository _paymentRepo,
             IHttpContextAccessor _accessor,
             IPaymentGateway _gateway,
-            IConfiguration _configuration) :
+            IConfiguration _configuration,
+            ICheckoutOperationRepository _checkoutLedger) :
         IRequestHandler<RequestPaymentCommand, ServiceResult<PaymentStartDto>>
     {
         public async Task<ServiceResult<PaymentStartDto>> Handle(RequestPaymentCommand request, CancellationToken cancellationToken)
@@ -132,6 +141,8 @@ namespace Application.Handler.CommandHandler
             if (order == null || order.UserId != userId)
                 return ServiceResult<PaymentStartDto>.Failed("سفارش موردنظر پیدا نشد.");
 
+            if (await _checkoutLedger.Query().AnyAsync(o => o.OrderId == order.Id, cancellationToken))
+                return ServiceResult<PaymentStartDto>.Failed("managed_checkout");
             if (order.Status != OrderStatus.Pending)
                 return ServiceResult<PaymentStartDto>.Failed("این سفارش در وضعیت قابل پرداخت نیست.");
 
@@ -174,7 +185,8 @@ namespace Application.Handler.CommandHandler
             IPaymentRepository _paymentRepo,
             ICartRepository _cartRepo,
             IHttpContextAccessor _accessor,
-            IPaymentGateway _gateway) :
+            IPaymentGateway _gateway,
+            ICheckoutOperationRepository _checkoutLedger) :
         IRequestHandler<VerifyPaymentCommand, ServiceResult<PaymentVerifyResponseDto>>
     {
         public async Task<ServiceResult<PaymentVerifyResponseDto>> Handle(
@@ -208,6 +220,9 @@ namespace Application.Handler.CommandHandler
             var order = await _orderRepo.GetOrderWithItemsAsync(payment.OrderId);
             if (order == null || order.UserId != userId)
                 return ServiceResult<PaymentVerifyResponseDto>.Failed("سفارش موردنظر پیدا نشد.");
+
+            if (await _checkoutLedger.Query().AnyAsync(o => o.OrderId == order.Id, cancellationToken))
+                return ServiceResult<PaymentVerifyResponseDto>.Failed("managed_checkout");
 
             // Idempotent: already paid
             if (payment.Status == PaymentStatus.Success && order.Status == OrderStatus.Paid)

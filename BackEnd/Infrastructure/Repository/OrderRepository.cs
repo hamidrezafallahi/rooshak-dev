@@ -149,6 +149,8 @@ namespace OnlineShop.Infrastructure.Repositories
 
         public async Task<bool> DeleteOrderByUserIdAsJobAsync(int orderId, int userId)
         {
+            // Durable checkout reservations are handled by their own transaction/expiry worker.
+            if (await _context.Set<CheckoutOperation>().AnyAsync(o => o.OrderId == orderId)) return false;
             var order = await _context.Orders
                 .FirstOrDefaultAsync(o =>
                     o.Id == orderId &&
