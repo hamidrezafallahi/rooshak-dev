@@ -17,6 +17,12 @@ using System.Net;
 using System.IdentityModel.Tokens.Jwt;
 using System.Net.Http.Headers;
 using System.Reflection;
+using Application.Capabilities.Customer;
+using MediatR;
+using Microsoft.EntityFrameworkCore;
+using OnlineShop.Infrastructure.Persistence;
+using OnlineShop.Infrastructure.Repositories;
+using OnlineShop.Domain.ValueObjects;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
@@ -66,21 +72,16 @@ public sealed class CustomerOAuthTests
         var otherId = userId + 1;
         var staffId = userId + 2;
         var disabledId = userId + 3;
-        var users = DispatchProxy.Create<IUserRepository, UsersProxy>();
-        var proxy = (UsersProxy)(object)users;
-        User Make(int id, int role, bool active)
+        User Make(int id, bool active)
         {
-            var user = User.Create("fixture", id + "@example.test", "09000000008", "");
+            var user = User.Create("fixture-" + id, id + "@example.test", "09000000008", "");
             typeof(BaseEntity).GetProperty(nameof(BaseEntity.Id))!.SetValue(user, id);
-            user.SetRole(new Role { Id = role, RoleName = "fixture" }, id);
+            user.ChangePassword("never-return-password-hash-fixture", id);
             user.SetActive(active, id);
             return user;
         }
-        proxy.Rows[userId] = Make(userId, 6, true);
-        proxy.Rows[otherId] = Make(otherId, 6, true);
-        proxy.Rows[staffId] = Make(staffId, 2, true);
-        proxy.Rows[disabledId] = Make(disabledId, 6, false);
-
+        var databaseName = Guid.NewGuid().ToString();
+        int addressId, secondAddressId, otherAddressId, deletedAddressId, inactiveAddressId, orderId, otherOrderId, deletedOrderId;
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = Environments.Development });
         builder.WebHost.UseTestServer();
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
@@ -96,7 +97,16 @@ public sealed class CustomerOAuthTests
             [$"ServiceIdentity:WorkloadMcpClients:{machine}"] = "true",
             ["Jwt:Key"] = Key, ["Jwt:Issuer"] = "human-test", ["Jwt:Audience"] = "human-test"
         });
-        builder.Services.AddSingleton(users);
+        builder.Services.AddDbContext<AppDbContext>(o => o.UseInMemoryDatabase(databaseName));
+        builder.Services.AddScoped<IUserRepository, UserRepository>();
+        builder.Services.AddScoped<IUserAddressRepository, UserAddressRepository>();
+        builder.Services.AddScoped<IOrderRepository, OrderRepository>();
+        builder.Services.AddScoped<IOrderItemRepository, OrderItemRepository>();
+        builder.Services.AddMediatR(o =>
+        {
+            o.TypeEvaluator = type => type == typeof(CustomerReadHandler);
+            o.RegisterServicesFromAssemblyContaining<CustomerReadHandler>();
+        });
         builder.Services.AddAuthentication("Bearer").AddJwtBearer(options =>
         {
             options.TokenValidationParameters = new TokenValidationParameters
@@ -118,8 +128,60 @@ public sealed class CustomerOAuthTests
         await app.StartAsync();
         await using (var scope = app.Services.CreateAsyncScope())
         {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var customerRole = new Role { Id = 6, RoleName = "Customer" };
+            var staffRole = new Role { Id = 2, RoleName = "Admin" };
+            var first = Make(userId, true);
+            var second = Make(otherId, true);
+            var staff = Make(staffId, true);
+            var disabled = Make(disabledId, false);
+            first.SetRole(customerRole, userId);
+            second.SetRole(customerRole, otherId);
+            disabled.SetRole(customerRole, disabledId);
+            staff.SetRole(staffRole, staffId);
+            db.Users.AddRange(first, second, staff, disabled);
+            await db.SaveChangesAsync();
+            UserAddress Address(int owner, string label) =>
+                UserAddress.Create(owner, label, "09000000008", "fixture-city", "fixture-state", "1234567890", label + "-street", owner);
+            var own = Address(userId, "first-address");
+            var secondOwn = Address(userId, "second-address");
+            var foreign = Address(otherId, "foreign-address");
+            var deleted = Address(userId, "deleted-address");
+            deleted.Delete(userId);
+            var inactive = Address(userId, "inactive-address");
+            inactive.SetActive(false, userId);
+            db.Addresses.AddRange(own, secondOwn, foreign, deleted, inactive);
+            var shipping = ShippingMethod.Create("fixture-shipping", "", 2, 20, false, staffId);
+            var payment = PaymentMethod.Create("fixture-payment", "fixture", false, "never-return-payment-config", 1, staffId);
+            db.ShippingMethods.Add(shipping);
+            db.PaymentMethod.Add(payment);
+            var category = Category.Create("fixture", "", "fixture", "", false, true, null, staffId);
+            var brand = Brand.Create("fixture-brand", "", staffId);
+            db.Categories.Add(category); db.Brands.Add(brand);
+            await db.SaveChangesAsync();
+            addressId = own.Id; secondAddressId = secondOwn.Id; otherAddressId = foreign.Id;
+            deletedAddressId = deleted.Id; inactiveAddressId = inactive.Id;
+            var product = Product.Create("fixture-ordered-product", "fixture", category.Id, brand.Id, new ProductDimensions(null, null, null, null), staffId);
+            db.Products.Add(product);
+            await db.SaveChangesAsync();
+            var offer = ProductOffers.Create(product.Id, staffId, 120, 10, staffId, "size", "small");
+            db.ProductOffers.Add(offer);
+            await db.SaveChangesAsync();
+            // The own order deliberately references a foreign shipping address: orders.read must never disclose its PII.
+            var order = Order.Create(userId, foreign.Id, shipping.Id, payment.Id, 20m, 5m, null);
+            var foreignOrder = Order.Create(otherId, foreign.Id, shipping.Id, payment.Id, 20m, 0m, null);
+            var removedOrder = Order.Create(userId, own.Id, shipping.Id, payment.Id, 20m, 0m, null);
+            removedOrder.DeleteOrder(userId);
+            db.Orders.AddRange(order, foreignOrder, removedOrder);
+            await db.SaveChangesAsync();
+            order.AddItem(offer, 2, userId);
+            order.SetTrackingCode("first-tracking", staffId);
+            foreignOrder.AddItem(offer, 1, otherId);
+            foreignOrder.SetTrackingCode("foreign-tracking", staffId);
+            await db.SaveChangesAsync();
+            orderId = order.Id; otherOrderId = foreignOrder.Id; deletedOrderId = removedOrder.Id;
             var applications = scope.ServiceProvider.GetRequiredService<IOpenIddictApplicationManager>();
-            await applications.CreateAsync(CustomerOAuth.CreateDescriptor(clientId, Redirect, [Scope], Resource));
+            await applications.CreateAsync(CustomerOAuth.CreateDescriptor(clientId, Redirect, [Scope, "customer.addresses.read", "customer.orders.read"], Resource));
             await applications.CreateAsync(CustomerOAuth.CreateDescriptor(otherClient, Redirect, [Scope, "customer.addresses.read", "customer.orders.read", "customer.cart.read", "customer.cart.write"], Resource));
             await applications.CreateAsync(ServiceClientProvisioning.CreateDescriptor(machine, machineSecret, [ServiceIdentityPolicies.ReadScope], WorkloadResource));
         }
@@ -262,14 +324,76 @@ public sealed class CustomerOAuthTests
         using var delegatedHttp = app.GetTestClient();
         delegatedHttp.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
         await using var mcp = await McpClient.CreateAsync(new HttpClientTransport(new() { Endpoint = new Uri(Resource), Name = "customer-test" }, delegatedHttp));
-        Assert.Equal("customer_health", Assert.Single(await mcp.ListToolsAsync()).Name);
+        Assert.Equal(new[] { "customer_health", "get_my_profile" }, (await mcp.ListToolsAsync()).Select(t => t.Name).Order().ToArray());
         var health = await mcp.CallToolAsync("customer_health", new Dictionary<string, object?>());
         Assert.NotEqual(true, health.IsError);
         var serialized = JsonSerializer.Serialize(health);
         Assert.Contains(Scope, serialized);
         Assert.Contains(clientId, serialized);
         Assert.DoesNotContain(userId.ToString(), serialized);
-        Assert.DoesNotContain("userId", (await mcp.ListToolsAsync()).Single().ProtocolTool.InputSchema.GetRawText());
+        var profile = await mcp.CallToolAsync("get_my_profile", new Dictionary<string, object?>());
+        Assert.Contains("fixture-" + userId, JsonSerializer.Serialize(profile));
+        Assert.DoesNotContain("never-return-password-hash-fixture", JsonSerializer.Serialize(profile));
+        using var ungrantedAddress = await Raw(CustomerOAuth.McpPath, token, "tools/call",
+            ",\"params\":{\"name\":\"get_my_address\",\"arguments\":{\"addressId\":" + addressId + "}}");
+        Assert.DoesNotContain("first-address", await ungrantedAddress.Content.ReadAsStringAsync());
+
+        var fullToken = await Token(await Code(scopes: Scope + " customer.addresses.read customer.orders.read"));
+        using var fullHttp = app.GetTestClient();
+        fullHttp.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", fullToken);
+        await using var fullMcp = await McpClient.CreateAsync(new HttpClientTransport(new() { Endpoint = new Uri(Resource), Name = "customer-reads" }, fullHttp));
+        var all = await fullMcp.ListToolsAsync();
+        Assert.Equal(new[] { "customer_health", "get_my_address", "get_my_order", "get_my_order_status", "get_my_profile", "list_my_addresses", "list_my_orders" }, all.Select(t => t.Name).Order().ToArray());
+        Assert.All(all, t => Assert.True(t.ProtocolTool.Annotations?.ReadOnlyHint == true));
+        foreach (var t in all)
+        {
+            var schema = t.ProtocolTool.InputSchema.GetRawText();
+            foreach (var forbidden in new[] { "userId", "customerId", "user_id", "customer_id", "accessor", "sender" })
+                Assert.DoesNotContain(forbidden, schema, StringComparison.OrdinalIgnoreCase);
+        }
+        async Task<string> Call(string name, Dictionary<string, object?> args) =>
+            JsonSerializer.Serialize(await fullMcp.CallToolAsync(name, args));
+        var addressPage = await Call("list_my_addresses", new() { ["limit"] = 1 });
+        Assert.Contains("first-address", addressPage);
+        Assert.DoesNotContain("second-address", addressPage);
+        Assert.Contains("second-address", await Call("list_my_addresses", new() { ["afterId"] = addressId }));
+        var listed = await Call("list_my_addresses", new());
+        Assert.DoesNotContain("foreign-address", listed);
+        Assert.DoesNotContain("deleted-address", listed);
+        Assert.DoesNotContain("inactive-address", listed);
+        Assert.Contains("first-address-street", await Call("get_my_address", new() { ["addressId"] = addressId }));
+        foreach (var foreignId in new[] { otherAddressId, deletedAddressId, inactiveAddressId, int.MaxValue })
+            Assert.Contains("not_found", await Call("get_my_address", new() { ["addressId"] = foreignId }));
+        Assert.Contains("invalid_request", await Call("list_my_addresses", new() { ["limit"] = 21 }));
+        var orders = await Call("list_my_orders", new());
+        Assert.Contains("toman", orders);
+        var orderResult = await Call("get_my_order", new() { ["orderId"] = orderId });
+        Assert.Contains("fixture-ordered-product", orderResult);
+        Assert.Contains("first-tracking", orderResult);
+        Assert.DoesNotContain("foreign-address", orderResult);
+        Assert.DoesNotContain("never-return-payment-config", orderResult);
+        Assert.Contains("first-tracking", await Call("get_my_order_status", new() { ["orderId"] = orderId }));
+        foreach (var foreignId in new[] { otherOrderId, deletedOrderId, int.MaxValue })
+        {
+            Assert.Contains("not_found", await Call("get_my_order", new() { ["orderId"] = foreignId }));
+            Assert.Contains("not_found", await Call("get_my_order_status", new() { ["orderId"] = foreignId }));
+        }
+        // Even if the SDK ignores unknown properties, injected identity cannot replace authenticated owner.
+        using var injected = await Raw(CustomerOAuth.McpPath, fullToken, "tools/call",
+            ",\"params\":{\"name\":\"get_my_order\",\"arguments\":{\"orderId\":" + otherOrderId + ",\"customerId\":" + otherId + "}}");
+        Assert.DoesNotContain("foreign-tracking", await injected.Content.ReadAsStringAsync());
+        await using (var scope = app.Services.CreateAsyncScope())
+        {
+            var sender = scope.ServiceProvider.GetRequiredService<ISender>();
+            var ownPage = await sender.Send(new ListMyOrders(userId, 0, 20));
+            Assert.Equal(orderId, Assert.Single(ownPage.Items).Id);
+            var detail = (await sender.Send(new ReadMyOrder(userId, orderId, 0, 20))).Item!;
+            Assert.Equal(120m, Assert.Single(detail.Lines.Items).UnitPrice);
+            Assert.Equal(255m, detail.Order.FinalPrice);
+            Assert.Equal("not_found", (await sender.Send(new ReadMyAddress(userId, otherAddressId))).Error);
+            Assert.Equal("forbidden", (await sender.Send(new ReadMyProfile(disabledId))).Error);
+            Assert.Equal("forbidden", (await sender.Send(new ReadMyProfile(staffId))).Error);
+        }
         using var replay = await Exchange(code, verifier);
         Assert.False(replay.IsSuccessStatusCode);
         // Missing resource must not be inferred at the authorization or token endpoints.
@@ -306,21 +430,21 @@ public sealed class CustomerOAuthTests
         Assert.False(revoked.IsSuccessStatusCode);
         using var otherStillValid = await Raw(CustomerOAuth.McpPath, secondToken);
         Assert.True(otherStillValid.IsSuccessStatusCode);
-        proxy.Rows[otherId].SetActive(false, otherId);
+        async Task SetOtherActive(bool active)
+        {
+            await using var scope = app.Services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var user = await db.Users.SingleAsync(u => u.Id == otherId);
+            user.SetActive(active, otherId);
+            await db.SaveChangesAsync();
+        }
+        await SetOtherActive(false);
         using var disabled = await Raw(CustomerOAuth.McpPath, secondToken);
         Assert.False(disabled.IsSuccessStatusCode);
-        proxy.Rows[otherId].SetActive(true, otherId);
+        await SetOtherActive(true);
         app.Configuration[$"CustomerOAuth:Clients:{otherClient}"] = "false";
         using var removed = await Raw(CustomerOAuth.McpPath, secondToken);
         Assert.False(removed.IsSuccessStatusCode);
     }
 
-    public class UsersProxy : DispatchProxy
-    {
-        public Dictionary<int, User> Rows { get; } = new();
-        protected override object? Invoke(MethodInfo? method, object?[]? args) =>
-            method?.Name == nameof(IUserRepository.GetByIdAsync)
-                ? Task.FromResult(Rows.GetValueOrDefault((int)args![0]!))
-                : throw new NotSupportedException(method?.Name);
-    }
 }

@@ -18,3 +18,5 @@ One coordinated draft PR, feature/rooshak-mcp. Base 34e20f63f9cd21de4987ece83810
 Next: verify exact-head R-MCP-03A identity PostgreSQL CI and existing MCP regression, then 03B customer OAuth. PR #7 was already merged externally; continuation on a new draft PR from master a418769084145649dc53ffc915f173ae518448b4. No merge/deploy. Full ingress and transaction gates remain.
 
 R-MCP-03A accepted: exact code HEAD ebb208016e424309a2b06f3513b55716d1a83b6f, all three CI green. PR #8 observed merged. R-MCP-03B authored; pending exact-head customer OAuth and public/legacy regression CI. Next after acceptance: R-MCP-04 customer operations.
+
+03B accepted on ac7ee4fbece372ae880895014840e49fcd23564f (all three CI green), PR #9 observed merged. 04 scoped customer read tools and ownership projections authored, CI pending. Next: R-MCP-05 shopping cart once accepted. Existing legacy REST read ownership findings are separate release blockers; do not activate production MCP before review/remediation.
