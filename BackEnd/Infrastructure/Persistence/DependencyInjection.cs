@@ -49,6 +49,7 @@ namespace OnlineShop.Infrastructure
             services.AddScoped<global::Application.Capabilities.Customer.CustomerCheckoutHandler>();
             services.AddScoped<global::Application.Capabilities.Customer.CustomerOrderCreation>();
             services.AddScoped<global::Application.Capabilities.Customer.CustomerCheckoutApproval>();
+            services.AddScoped<global::Application.Capabilities.Customer.ManagedCheckoutPayment>();
             services.AddScoped<ICheckoutOperationRepository, CheckoutOperationRepository>();
             services.AddScoped<CheckoutReservationExpiry>();
             services.AddHostedService<CheckoutReservationExpiryWorker>();
