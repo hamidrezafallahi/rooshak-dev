@@ -13,6 +13,9 @@ on:
       - 'BackEnd/Infrastructure/Migrations/ServiceIdentity/**'
       - 'BackEnd/Application.Tests/ServiceIdentity*Tests.cs'
       - 'BackEnd/Application.Tests/CustomerOAuthTests.cs'
+      - 'BackEnd/Application.Tests/CustomerCartTests.cs'
+      - 'BackEnd/Infrastructure/Persistence/CustomerCartTransaction.cs'
+      - 'BackEnd/Domain/Entities/Cart*.cs'
       - '.github/workflows/mcp-identity-pr.yml'
 permissions:
   contents: read
@@ -37,6 +40,7 @@ jobs:
     env:
       ConnectionStrings__ServiceIdentity: Host=127.0.0.1;Port=5432;Database=rooshak_identity_ci;Username=identity_ci;Password=disposable-ci-only
       ROOSHAK_IDENTITY_TEST_CONNECTION: Host=127.0.0.1;Port=5432;Database=rooshak_identity_ci;Username=identity_ci;Password=disposable-ci-only
+      ROOSHAK_CART_TEST_CONNECTION: Host=127.0.0.1;Port=5432;Database=rooshak_cart_ci;Username=identity_ci;Password=disposable-ci-only
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -55,4 +59,7 @@ jobs:
         with:
           name: rooshak-service-identity-migration-review
           path: service-identity.sql
-      - run: dotnet test BackEnd/Application.Tests/Application.Tests.csproj --no-build --filter "FullyQualifiedName~ServiceIdentityTests|FullyQualifiedName~CustomerOAuthTests|FullyQualifiedName~CatalogApiKeyTests"
+      - name: Identity and delegated OAuth tests (strict UTC provider)
+        run: dotnet test BackEnd/Application.Tests/Application.Tests.csproj --no-build --filter "FullyQualifiedName~ServiceIdentityTests|FullyQualifiedName~CustomerOAuthTests|FullyQualifiedName~CatalogApiKeyTests"
+      - name: Cart relational tests (isolated shop timestamp configuration)
+        run: dotnet test BackEnd/Application.Tests/Application.Tests.csproj --no-build --filter "FullyQualifiedName~CustomerCartTests"

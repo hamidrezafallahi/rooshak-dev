@@ -1,0 +1,49 @@
+using System.Data;
+using Application.Capabilities.Customer;
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
+
+namespace OnlineShop.Infrastructure.Persistence;
+
+// PostgreSQL serializable transaction, no automatic retry of mutations. A stale snapshot
+// or a competing MCP writer returns conflict; uncertain commit must be reconciled by read.
+public sealed class CustomerCartTransaction(AppDbContext db) : ICustomerCartTransaction
+{
+    public async Task<CartResult> RunAsync(Func<CancellationToken, Task<CartResult>> operation, bool write, CancellationToken ct)
+    {
+        if (!db.Database.IsNpgsql()) throw new InvalidOperationException("Customer cart requires PostgreSQL transaction semantics.");
+        var commitStarted = false;
+        try
+        {
+            await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+            var result = await operation(ct);
+            if (result.Error != null)
+            {
+                await tx.RollbackAsync(ct);
+                db.ChangeTracker.Clear();
+                return result;
+            }
+            commitStarted = true;
+            await tx.CommitAsync(ct);
+            return result;
+        }
+        catch (Exception ex) when (IsConflict(ex))
+        {
+            db.ChangeTracker.Clear();
+            return new("cart_conflict", null);
+        }
+        catch (Exception ex) when (write && commitStarted && ex is NpgsqlException or OperationCanceledException or TimeoutException)
+        {
+            db.ChangeTracker.Clear();
+            return new("outcome_unknown", null);
+        }
+    }
+
+    private static bool IsConflict(Exception ex)
+    {
+        for (Exception? cause = ex; cause != null; cause = cause.InnerException)
+            if (cause is DbUpdateConcurrencyException ||
+                cause is PostgresException pg && pg.SqlState is "40001" or "40P01" or "23505") return true;
+        return false;
+    }
+}

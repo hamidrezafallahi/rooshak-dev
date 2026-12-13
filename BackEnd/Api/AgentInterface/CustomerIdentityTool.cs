@@ -18,6 +18,6 @@ public static class CustomerIdentityTool
         var authenticated = await http.AuthenticateAsync(OpenIddictValidationAspNetCoreDefaults.AuthenticationScheme);
         var delegation = authenticated.Succeeded && authenticated.Principal != null
             ? await CustomerOAuth.Resolve(http, authenticated.Principal) : null;
-        return delegation is null ? new("forbidden", null, [], false) : new("ok", delegation.ClientId, delegation.Scopes, delegation.Scopes.Any(s => s is "customer.profile.read" or "customer.addresses.read" or "customer.orders.read"));
+        return delegation is null ? new("forbidden", null, [], false) : new("ok", delegation.ClientId, delegation.Scopes, delegation.Scopes.Any(s => s is "customer.profile.read" or "customer.addresses.read" or "customer.orders.read" or "customer.cart.read"));
     }
 }

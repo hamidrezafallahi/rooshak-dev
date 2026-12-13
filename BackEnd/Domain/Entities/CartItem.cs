@@ -80,6 +80,15 @@ namespace OnlineShop.Domain.Entities
             Quantity -= quantity;
             MarkUpdated(userId);
         }
+        public void SetQuantityAndPrice(int quantity, decimal unitPrice, int userId)
+        {
+            if (quantity <= 0 || unitPrice < 0 || IsDeleted || !IsActive)
+                throw new DomainException("Invalid cart item.");
+            Quantity = quantity;
+            UnitPrice = unitPrice;
+            MarkUpdated(userId);
+        }
+
         public void UpdateQuantity(int quantity, int userId)
         {
             if (quantity <= 0)

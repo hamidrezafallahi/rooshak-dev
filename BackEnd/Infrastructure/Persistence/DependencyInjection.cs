@@ -44,6 +44,7 @@ namespace OnlineShop.Infrastructure
             services.AddScoped<IBrandRepository, BrandRepository>();
             services.AddScoped<ICartItemRepository, CartItemRepository>();
             services.AddScoped<ICartRepository, CartRepository>();
+            services.AddScoped<global::Application.Capabilities.Customer.ICustomerCartTransaction, CustomerCartTransaction>();
             services.AddScoped<ICategoryRepository, CategoryRepository>();
             services.AddScoped<IDiscountRepository, DiscountRepository>();
             services.AddScoped<IOrderItemRepository, OrderItemRepository>();

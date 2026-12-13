@@ -107,6 +107,14 @@ namespace OnlineShop.Domain.Entities
             MarkUpdated(currentUserId);
         }
 
+        // Shared aggregate revision timestamp for controlled MCP cart mutations.
+        public void MarkCartChanged(int currentUserId)
+        {
+            if (!IsActive || IsDeleted || Status != CartStatus.Active)
+                throw new DomainException("Cart is not editable.");
+            MarkUpdated(currentUserId);
+        }
+
         public void Checkout(int currentUserId)
         {
             if (!Items.Any(i => !i.IsDeleted))
