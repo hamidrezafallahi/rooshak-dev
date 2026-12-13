@@ -69,7 +69,7 @@ public sealed class CustomerCartHandler(IUserRepository users, ICartRepository c
         // Includes cart/line audit versions and observed live pricing/availability, not wall-clock time.
         var revision = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
         {
-            actor = id, cart = cart?.Id, cart?.Status, cart?.IsActive, cart?.UpdatedAt,
+            actor = id, cart = cart?.Id, status = cart?.Status, active = cart?.IsActive, updatedAt = cart?.UpdatedAt,
             rows = rows.Select(i => new { i.Id, i.ProductId, i.ProductOfferId, i.Quantity, i.UnitPrice, i.IsActive, i.UpdatedAt }),
             lines
         }))).ToLowerInvariant();
@@ -103,7 +103,7 @@ public sealed class CustomerCartHandler(IUserRepository users, ICartRepository c
     {
         if (!ValidRevision(r.ExpectedRevision) || r.TargetId <= 0 ||
             r.Change is not (CartChange.Add or CartChange.SetQuantity or CartChange.Remove) ||
-            (r.Change != CartChange.Remove && r.Quantity is < 1 or > MaxQuantity) ||
+            (r.Change != CartChange.Remove && (r.Quantity is < 1 or > MaxQuantity)) ||
             (r.Change == CartChange.Remove && r.Quantity != 0))
             return Task.FromResult(Error("invalid_request"));
         return transaction.RunAsync(async token =>
