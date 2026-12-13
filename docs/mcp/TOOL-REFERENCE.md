@@ -37,3 +37,5 @@ Offers contain IDs, public seller name/slug, product name/slug, variant, base/fi
 07 authored: when content flag enabled, service_identity_health is replaced by content_health, create_article_draft(request), publish_article(request), get_operation_status(request) according to scopes; frozen Studio v1, no other service tools. Maximum authored count 36 (14 public + 18 conditional customer + 4 service). Verify by actual discovery before acceptance; disabled profile retains previous probe. See STUDIO-CONTENT.md for shape.
 
 R-MCP-08 protected SEO profile (pending CI): get_admin_seo_inventory, audit_article_metadata, list_article_refresh_candidates, suggest_article_internal_links. Scope admin.seo.read, independent client/flag; read-only. Aggregate inventory is not traffic analytics. No additional Studio or public tools. See SEO-REPORTS.md for limits and envelope.
+
+R-MCP-09 (CI pending): list_admin_products, list_admin_low_stock, get_admin_offer_price, list_admin_discounts, get_admin_order_summary. Each has its own single-scope token and opt-in marker; read-only, no admin writes. See ADMIN-REPORTS.md for exact inputs, limits, data and scopes.

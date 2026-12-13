@@ -38,3 +38,5 @@ R-MCP-03A accepted: exact code HEAD ebb208016e424309a2b06f3513b55716d1a83b6f, al
 07A/B/C accepted at 5a217b336afdfe4a601646f266be7a41adae12e8 (three green CI). 07D cross-runtime gate authored, pending exact-head execution. Remain in 07 until mandatory real Node worker/TLS OAuth/MCP/PostgreSQL evidence passes. Next 08 after 07 acceptance, no production activation.
 
 07 accepted: PR #17 merged externally as ac614dd1c50fe1dd41eb21c1cf93d2ec613e8198; exact head f4d83890ee33e8b300ece1722d2fa9382c547e0b all four green (including mandatory real Studio wire). 08 authored protected SEO reports, no live analytics source identified; public metadata unchanged. CI pending; next 09 after acceptance. No production activation.
+
+08 accepted on 9916415d6ac5ec7888531c28c8679826635fdca8 (all four green); PR #18 remains unmerged. 09 authored dependent read-only admin profiles for catalog, inventory, pricing, discounts and aggregate orders, no mutations; CI pending. No production activation; next 10 after acceptance. Sensitive writes remain separately gated, not silently enabled.

@@ -7,6 +7,7 @@ on:
       - 'BackEnd/Api/AgentInterface/**'
       - 'BackEnd/Application/Capabilities/Customer/**'
       - 'BackEnd/Application/Capabilities/Content/**'
+      - 'BackEnd/Application/Capabilities/Admin/**'
       - 'BackEnd/Application.Tests/ArticleIntegrationTests.cs'
       - 'BackEnd/Infrastructure/Persistence/ArticleIntegrationStore.cs'
       - 'BackEnd/Infrastructure/Persistence/Configurations/ArticleIntegrationLinkConfiguration.cs'

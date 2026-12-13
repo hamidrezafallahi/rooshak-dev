@@ -1,6 +1,9 @@
 using Api.AgentInterface;
 using Api.Security;
 using Application.Common.Interfaces;
+using Application.Capabilities.Admin;
+using Domain.Entities;
+using MediatR;
 using Domain.Interfaces;
 using Infrastructure.Repository;
 using Infrastructure.Services;
@@ -451,5 +454,237 @@ public sealed class ServiceIdentityTests
     private sealed class NeverNetwork : IHttpClientFactory
     {
         public HttpClient CreateClient(string name) => throw new InvalidOperationException("SEO MCP must not perform remote probes.");
+    }
+
+    [Fact]
+    public async Task Actual_oauth_admin_read_profiles_are_separate_and_use_bounded_domain_reports()
+    {
+        var connection = Environment.GetEnvironmentVariable("ROOSHAK_IDENTITY_TEST_CONNECTION")
+            ?? throw new InvalidOperationException("Run the isolated identity workflow.");
+        var parsed = new NpgsqlConnectionStringBuilder(connection);
+        Assert.Contains(parsed.Host, new[] { "127.0.0.1", "localhost" });
+        Assert.Equal("rooshak_identity_ci", parsed.Database);
+        const string resource = "https://localhost/mcp/service";
+        var id = "admin-reports-" + Guid.NewGuid().ToString("N");
+        var secret = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        var b = Builder();
+        b.Configuration["ConnectionStrings:ServiceIdentity"] = connection;
+        b.Configuration["ContentIntegration:Enabled"] = "true";
+        b.Configuration["AdminMcp:Enabled"] = "true";
+        b.Configuration["ServiceIdentity:WorkloadMcpClients:" + id] = "true";
+        foreach (var scope in ServiceIdentityPolicies.AdminScopes)
+            b.Configuration["AdminMcp:Clients:" + id + ":" + scope] = "true";
+        b.Services.AddDbContext<AppDbContext>(o => o.UseInMemoryDatabase(id));
+        b.Services.AddScoped<IProductRepository, ProductRepository>();
+        b.Services.AddScoped<IProductOfferRepository, ProductOfferRepository>();
+        b.Services.AddScoped<IDiscountRepository, DiscountRepository>();
+        b.Services.AddScoped<IOrderRepository, OrderRepository>();
+        b.Services.AddMediatR(o =>
+        {
+            o.TypeEvaluator = type => type == typeof(AdminReadHandler);
+            o.RegisterServicesFromAssemblyContaining<AdminReadHandler>();
+        });
+        Assert.True(b.Services.AddServiceIdentity(b.Configuration, b.Environment));
+        Assert.True(AgentInterfaceHosting.AddPilot(b.Services, b.Configuration, b.Environment));
+        await using var app = b.Build();
+        AgentInterfaceHosting.UseTransportGuard(app);
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.MapServiceIdentityEndpoints();
+        AgentInterfaceHosting.MapPilot(app);
+        await app.StartAsync();
+
+        int inactiveId, lowOfferId, deletedOfferId, discountId;
+        await using (var scope = app.Services.CreateAsyncScope())
+        {
+            var manager = scope.ServiceProvider.GetRequiredService<IOpenIddictApplicationManager>();
+            // A mixed persisted grant is deliberately provisioned; token issuance must still isolate profiles.
+            await manager.CreateAsync(ServiceClientProvisioning.CreateDescriptor(id, secret,
+                [..ServiceIdentityPolicies.AdminScopes, ServiceIdentityPolicies.ReadScope,
+                 ServiceIdentityPolicies.DraftScope, ServiceIdentityPolicies.PublishScope], resource));
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var category = Category.Create("admin-category", "", "admin-category", "", false, true, null, 1);
+            var brand = Brand.Create("admin-brand", "", 1);
+            var supplier = User.Create("private-supplier-name", "private-supplier@example.test", "09000000016", "private-supplier-description");
+            db.Categories.Add(category);
+            db.Brands.Add(brand);
+            db.Users.Add(supplier);
+            await db.SaveChangesAsync();
+            var active = Product.Create("admin-active-fixture", "", category.Id, brand.Id, new ProductDimensions(null, null, null, null), 1);
+            var inactive = Product.Create("admin-inactive-fixture", "", category.Id, brand.Id, new ProductDimensions(null, null, null, null), 1);
+            inactive.SetActive(false, 1);
+            var deleted = Product.Create("admin-deleted-fixture", "", category.Id, brand.Id, new ProductDimensions(null, null, null, null), 1);
+            deleted.Delete(1);
+            db.Products.AddRange(active, inactive, deleted);
+            await db.SaveChangesAsync();
+            inactiveId = inactive.Id;
+            var low = ProductOffers.Create(active.Id, supplier.Id, 1000, 2, 1, "size", "small");
+            var high = ProductOffers.Create(active.Id, supplier.Id, 2000, 50, 1, "size", "large");
+            var deletedOffer = ProductOffers.Create(active.Id, supplier.Id, 4000, 0, 1, "size", "deleted");
+            deletedOffer.Delete(1);
+            db.ProductOffers.AddRange(low, high, deletedOffer);
+            var now = DateTime.UtcNow;
+            var discount = Discount.Create("admin-discount-active", 10, true, now.AddDays(-1), now.AddDays(1), 1, 1);
+            var inactiveDiscount = Discount.Create("admin-discount-inactive", 90, true, now.AddDays(-1), now.AddDays(1), 9, 1);
+            inactiveDiscount.SetActive(false, 1);
+            var deletedDiscount = Discount.Create("admin-discount-deleted", 99, true, now.AddDays(-1), now.AddDays(1), 10, 1);
+            deletedDiscount.Delete(1);
+            db.Discounts.AddRange(discount, inactiveDiscount, deletedDiscount);
+            await db.SaveChangesAsync();
+            lowOfferId = low.Id; deletedOfferId = deletedOffer.Id; discountId = discount.Id;
+            db.Set<ProductOfferDiscount>().AddRange(ProductOfferDiscount.Create(low.Id, discount.Id, 1),
+                ProductOfferDiscount.Create(low.Id, inactiveDiscount.Id, 1), ProductOfferDiscount.Create(low.Id, deletedDiscount.Id, 1));
+            var pending = Order.Create(supplier.Id, 1, 1, 1, 0, 0, null);
+            var cancelled = Order.Create(supplier.Id, 1, 1, 1, 0, 0, null);
+            cancelled.Cancel(1);
+            var old = Order.Create(supplier.Id, 1, 1, 1, 0, 0, null);
+            var removed = Order.Create(supplier.Id, 1, 1, 1, 0, 0, null);
+            removed.DeleteOrder(1);
+            db.Orders.AddRange(pending, cancelled, old, removed);
+            db.Entry(old).Property(o => o.OrderDate).CurrentValue = now.AddDays(-100);
+            await db.SaveChangesAsync();
+        }
+        using var http = app.GetTestClient();
+        http.BaseAddress = new Uri("https://localhost/");
+        async Task<HttpResponseMessage> Exchange(string scopes) => await http.PostAsync(ServiceIdentityHosting.TokenPath,
+            new FormUrlEncodedContent(new Dictionary<string, string>
+            {
+                ["grant_type"] = "client_credentials", ["client_id"] = id, ["client_secret"] = secret,
+                ["scope"] = scopes, ["resource"] = resource
+            }));
+        async Task<string> Token(string scopes)
+        {
+            using var response = await Exchange(scopes);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            return body.RootElement.GetProperty("access_token").GetString()!;
+        }
+        async Task<HttpResponseMessage> Raw(string token, string method = "tools/list", object? parameters = null)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, ServiceIdentityHosting.McpPath);
+            request.Headers.Accept.ParseAdd("application/json, text/event-stream");
+            request.Headers.Add("MCP-Protocol-Version", "2025-11-25");
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            request.Content = new StringContent(JsonSerializer.Serialize(new { jsonrpc = "2.0", id = 1, method, @params = parameters }), Encoding.UTF8, "application/json");
+            return await http.SendAsync(request);
+        }
+        using var mixed = await Exchange(ServiceIdentityPolicies.CatalogScope + " " + ServiceIdentityPolicies.PricingScope);
+        Assert.False(mixed.IsSuccessStatusCode);
+        using var mixedArticle = await Exchange(ServiceIdentityPolicies.CatalogScope + " articles.read");
+        Assert.False(mixedArticle.IsSuccessStatusCode);
+        b.Configuration["AdminMcp:Clients:" + id + ":" + ServiceIdentityPolicies.CatalogScope] = "false";
+        using var noMarker = await Exchange(ServiceIdentityPolicies.CatalogScope);
+        Assert.False(noMarker.IsSuccessStatusCode);
+        b.Configuration["AdminMcp:Clients:" + id + ":" + ServiceIdentityPolicies.CatalogScope] = "true";
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var studioToken = await Token("articles.read articles.draft.write articles.publish");
+        using var studioHttp = app.GetTestClient();
+        studioHttp.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", studioToken);
+        await using var studio = await McpClient.CreateAsync(new HttpClientTransport(new() { Endpoint = new Uri(resource), Name = "studio-admin-isolation" }, studioHttp), cancellationToken: timeout.Token);
+        Assert.Equal(new[] { "content_health", "create_article_draft", "get_operation_status", "publish_article" },
+            (await studio.ListToolsAsync(cancellationToken: timeout.Token)).Select(t => t.Name).Order().ToArray());
+
+        var mapping = new Dictionary<string, string>
+        {
+            [ServiceIdentityPolicies.CatalogScope] = "list_admin_products",
+            [ServiceIdentityPolicies.InventoryScope] = "list_admin_low_stock",
+            [ServiceIdentityPolicies.PricingScope] = "get_admin_offer_price",
+            [ServiceIdentityPolicies.DiscountsScope] = "list_admin_discounts",
+            [ServiceIdentityPolicies.OrdersScope] = "get_admin_order_summary"
+        };
+        string? catalogToken = null;
+        foreach (var (scope, tool) in mapping)
+        {
+            var token = await Token(scope);
+            using var sdkHttp = app.GetTestClient();
+            sdkHttp.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            await using var client = await McpClient.CreateAsync(new HttpClientTransport(new() { Endpoint = new Uri(resource), Name = "admin-profile-fixture" }, sdkHttp), cancellationToken: timeout.Token);
+            var discovered = Assert.Single(await client.ListToolsAsync(cancellationToken: timeout.Token));
+            Assert.Equal(tool, discovered.Name);
+            Assert.True(discovered.ProtocolTool.Annotations?.ReadOnlyHint == true);
+            async Task<string> Call(Dictionary<string, object?> args, bool error = false)
+            {
+                var response = await client.CallToolAsync(tool, args, cancellationToken: timeout.Token);
+                Assert.Equal(error, response.IsError == true);
+                return JsonSerializer.Serialize(response);
+            }
+            switch (scope)
+            {
+                case ServiceIdentityPolicies.CatalogScope:
+                    catalogToken = token;
+                    var inactive = await Call(new() { ["inactiveOnly"] = true });
+                    Assert.Contains("admin-inactive-fixture", inactive);
+                    Assert.DoesNotContain("admin-active-fixture", inactive);
+                    Assert.DoesNotContain("admin-deleted-fixture", inactive);
+                    var page = await Call(new() { ["afterId"] = inactiveId - 1, ["take"] = 1 });
+                    Assert.Contains("admin-inactive-fixture", page);
+                    Assert.Contains("invalid_input", await Call(new() { ["take"] = 31 }, true));
+                    break;
+                case ServiceIdentityPolicies.InventoryScope:
+                    var stock = await Call(new() { ["maxInventory"] = 5 });
+                    Assert.Contains("small", stock);
+                    Assert.DoesNotContain("large", stock);
+                    Assert.DoesNotContain("deleted", stock);
+                    Assert.DoesNotContain("basePrice", stock);
+                    Assert.DoesNotContain("private-supplier", stock);
+                    Assert.Contains("invalid_input", await Call(new() { ["maxInventory"] = -1 }, true));
+                    break;
+                case ServiceIdentityPolicies.PricingScope:
+                    var price = await Call(new() { ["offerId"] = lowOfferId });
+                    Assert.Contains("\"effectivePrice\":900", price);
+                    Assert.Contains("\"appliedDiscountId\":" + discountId, price);
+                    Assert.Contains("toman", price);
+                    Assert.DoesNotContain("inventory", price);
+                    Assert.Contains("not_found", await Call(new() { ["offerId"] = deletedOfferId }, true));
+                    break;
+                case ServiceIdentityPolicies.DiscountsScope:
+                    var discounts = await Call(new());
+                    Assert.Contains("admin-discount-active", discounts);
+                    Assert.Contains("admin-discount-inactive", discounts);
+                    Assert.DoesNotContain("admin-discount-deleted", discounts);
+                    break;
+                case ServiceIdentityPolicies.OrdersScope:
+                    var orders = await Call(new() { ["days"] = 30 });
+                    Assert.Contains("\"status\":\"Pending\",\"count\":1", orders);
+                    Assert.Contains("\"status\":\"Cancelled\",\"count\":1", orders);
+                    Assert.DoesNotContain("userId", orders);
+                    Assert.DoesNotContain("private-supplier", orders);
+                    Assert.DoesNotContain("shippingAddress", orders);
+                    Assert.DoesNotContain("payment", orders, StringComparison.OrdinalIgnoreCase);
+                    Assert.Contains("invalid_input", await Call(new() { ["days"] = 91 }, true));
+                    break;
+            }
+            var otherTool = mapping.Values.First(t => t != tool);
+            using var cross = await Raw(token, "tools/call", new { name = otherTool, arguments = new { } });
+            var crossBody = await cross.Content.ReadAsStringAsync();
+            Assert.True(!cross.IsSuccessStatusCode || crossBody.Contains("error", StringComparison.OrdinalIgnoreCase));
+            using var publish = await Raw(token, "tools/call", new { name = "publish_article", arguments = new { } });
+            Assert.True(!publish.IsSuccessStatusCode || (await publish.Content.ReadAsStringAsync()).Contains("error", StringComparison.OrdinalIgnoreCase));
+        }
+        Assert.NotNull(catalogToken);
+        b.Configuration["AdminMcp:Enabled"] = "false";
+        using (var disabled = await Raw(catalogToken!))
+            Assert.Equal(HttpStatusCode.Forbidden, disabled.StatusCode);
+        b.Configuration["AdminMcp:Enabled"] = "true";
+        await using (var scope = app.Services.CreateAsyncScope())
+        {
+            var manager = scope.ServiceProvider.GetRequiredService<IOpenIddictApplicationManager>();
+            var existing = (await manager.FindByClientIdAsync(id))!;
+            var descriptor = new OpenIddictApplicationDescriptor();
+            await manager.PopulateAsync(descriptor, existing);
+            Assert.True(descriptor.Permissions.Remove(OpenIddictConstants.Permissions.Prefixes.Scope + ServiceIdentityPolicies.CatalogScope));
+            await manager.UpdateAsync(existing, descriptor);
+        }
+        using var revoked = await Raw(catalogToken!);
+        Assert.Equal(HttpStatusCode.Forbidden, revoked.StatusCode);
+        await using (var scope = app.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var offer = await db.ProductOffers.FindAsync(lowOfferId);
+            Assert.Equal(1000m, offer!.BasePrice);
+            Assert.Equal(2, offer.Inventory);
+            Assert.False((await db.Products.FindAsync(inactiveId))!.IsActive);
+            Assert.Equal(4, await db.Orders.IgnoreQueryFilters().CountAsync());
+        }
     }
 }
