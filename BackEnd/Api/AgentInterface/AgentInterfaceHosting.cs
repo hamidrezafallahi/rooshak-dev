@@ -74,6 +74,7 @@ public static class AgentInterfaceHosting
                     await CustomerReadTools.AddAuthorizedTools(http, tools);
                     await CustomerCartTools.AddAuthorizedTools(http, tools);
                     await CustomerCheckoutTools.AddAuthorizedTools(http, tools);
+                    await CustomerCheckoutApprovalTools.AddAuthorizedTools(http, tools);
                 }
                 session.ToolCollection = tools;
             };

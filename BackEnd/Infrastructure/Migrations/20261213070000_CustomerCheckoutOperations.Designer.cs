@@ -26,7 +26,7 @@ namespace Infrastructure.Migrations
 
             modelBuilder.Entity("OnlineShop.Domain.Entities.CheckoutOperation", b =>
                 {
-                    b.Property<Guid>("Id").HasColumnType("uuid");
+                    b.Property<Guid>("Id").ValueGeneratedNever().HasColumnType("uuid");
                     b.Property<Guid>("IdempotencyKey").HasColumnType("uuid");
                     b.Property<int>("CustomerId").HasColumnType("integer");
                     b.Property<string>("ClientId").IsRequired().HasMaxLength(64).HasColumnType("character varying(64)");
