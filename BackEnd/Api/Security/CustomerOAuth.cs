@@ -143,13 +143,13 @@ public static class CustomerOAuth
             (ctx.Request.Host.Port ?? 443) == resource.Port;
     }
 
-    private static async Task<object?> CurrentClient(HttpContext ctx, string? id, IEnumerable<string> scopes)
+    private static async Task<object?> CurrentClient(HttpContext ctx, string? id, IEnumerable<string> scopes, IServiceProvider? services = null)
     {
         var config = ctx.RequestServices.GetRequiredService<IConfiguration>();
         if (!Enabled(config) || !ReservedClientId(id) || !config.GetValue<bool>($"CustomerOAuth:Clients:{id}")) return null;
         var requested = scopes.ToArray();
         if (requested.Length == 0 || requested.Any(s => !IsKnownScope(s))) return null;
-        var apps = ctx.RequestServices.GetRequiredService<IOpenIddictApplicationManager>();
+        var apps = (services ?? ctx.RequestServices).GetRequiredService<IOpenIddictApplicationManager>();
         var ct = ctx.RequestAborted;
         var client = await apps.FindByClientIdAsync(id!, ct);
         if (client == null || !await apps.HasClientTypeAsync(client, ClientTypes.Public, ct) ||
@@ -272,17 +272,19 @@ public static class CustomerOAuth
     {
         var config = ctx.RequestServices.GetRequiredService<IConfiguration>();
         if (!Enabled(config) || !CorrectOrigin(ctx, config) || binding.Resource != Resource(config)) return false;
-        var grants = ctx.RequestServices.GetRequiredService<IOpenIddictAuthorizationManager>();
-        var apps = ctx.RequestServices.GetRequiredService<IOpenIddictApplicationManager>();
+        // A new identity context avoids reusing tracked grant/client state across the two checks.
+        await using var scope = ctx.RequestServices.CreateAsyncScope();
+        var grants = scope.ServiceProvider.GetRequiredService<IOpenIddictAuthorizationManager>();
+        var apps = scope.ServiceProvider.GetRequiredService<IOpenIddictApplicationManager>();
         var ct = ctx.RequestAborted;
         var grant = await grants.FindByIdAsync(binding.GrantId, ct);
         if (grant == null || !await grants.HasStatusAsync(grant, Statuses.Valid, ct) ||
             await grants.GetSubjectAsync(grant, ct) != SubjectPrefix + binding.CustomerId.ToString(System.Globalization.CultureInfo.InvariantCulture)) return false;
         var scopes = await grants.GetScopesAsync(grant, ct);
         if (!CustomerCheckoutApprovalEndpoints.RequiredScopes.All(s => scopes.Contains(s, StringComparer.Ordinal))) return false;
-        var client = await CurrentClient(ctx, binding.ClientId, scopes);
+        var client = await CurrentClient(ctx, binding.ClientId, scopes, scope.ServiceProvider);
         if (client == null || await grants.GetApplicationIdAsync(grant, ct) != await apps.GetIdAsync(client, ct)) return false;
-        var actor = await ctx.RequestServices.GetRequiredService<IUserRepository>().GetByIdAsync(binding.CustomerId);
+        var actor = await scope.ServiceProvider.GetRequiredService<IUserRepository>().GetByIdAsync(binding.CustomerId);
         return actor is { IsActive: true, IsDeleted: false, RoleId: 6 };
     }
 

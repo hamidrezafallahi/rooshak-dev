@@ -54,7 +54,28 @@ public static class CustomerCheckoutApprovalEndpoints
         if (actor == null) return Results.NotFound();
         var result = await service.Review(actor.Value, id, (binding, _) => CustomerOAuth.IsLiveCheckoutGrant(ctx, binding), ctx.RequestAborted);
         if (result.Error != null) return Error(result.Error);
-        return Results.Ok(new { review = result.Review, commitEnabled = CommitEnabled(ctx.RequestServices.GetRequiredService<IConfiguration>()) });
+        // Human display uses decimal strings; JavaScript numbers cannot represent every stored money value exactly.
+        static string Money(decimal v) => v.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
+        var review = result.Review!;
+        var q = review.Quote;
+        var r = review.Receipt;
+        return Results.Ok(new
+        {
+            review = new
+            {
+                receipt = new { r.OperationId, r.State, r.QuoteRevision, finalPrice = Money(r.FinalPrice), r.PriceUnit,
+                    r.ApprovalExpiresUnix, r.OrderId, r.ReservationExpiresUnix },
+                review.ClientId, review.AddressName, review.FullAddress, review.City, review.State,
+                quote = new
+                {
+                    items = q.Items.Select(i => new { i.Name, i.VariantName, i.VariantValue, i.Quantity, unitPrice = Money(i.UnitPrice) }),
+                    merchandiseSubtotal = Money(q.MerchandiseSubtotal), productDiscount = Money(q.ProductDiscount),
+                    couponDiscount = Money(q.CouponDiscount), shippingCost = Money(q.ShippingCost), finalPrice = Money(q.FinalPrice),
+                    q.ShippingMethodTitle, q.PaymentMethodTitle, q.PriceUnit
+                }
+            },
+            commitEnabled = CommitEnabled(ctx.RequestServices.GetRequiredService<IConfiguration>())
+        });
     }
 
     // Signature generated only by the trusted storefront server after an explicit same-origin

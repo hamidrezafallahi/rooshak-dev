@@ -15,7 +15,7 @@ using OnlineShop.Domain.Interfaces;
 namespace Application.Handler.CommandHandler
 {
     // ========================= Payment Command Handlers =========================
-    public class PaymentCommandHandlers(IPaymentRepository _repo, IHttpContextAccessor _accessor, ICheckoutOperationRepository _checkoutLedger) :
+    public class PaymentCommandHandlers(IPaymentRepository _repo, IHttpContextAccessor _accessor, ICheckoutOperationRepository _checkoutLedger, IOrderRepository _orders) :
         IRequestHandler<CreatePaymentCommand, ServiceResult<IdDto>>,
         IRequestHandler<MarkPaymentAsPaidCommand, ServiceResult<IdDto>>,
         IRequestHandler<MarkPaymentAsFailedCommand, ServiceResult<IdDto>>,
@@ -32,6 +32,9 @@ namespace Application.Handler.CommandHandler
             if (userId == null)
                 return ServiceResult<IdDto>.Unauthorized();
 
+            // Check an existing order before the ledger fence; do not allow predicted future order IDs.
+            var order = await _orders.GetByIdAsync(request.OrderId);
+            if (order == null || order.UserId != userId) return ServiceResult<IdDto>.Failed("order_not_found");
             if (await _checkoutLedger.Query().AnyAsync(o => o.OrderId == request.OrderId, cancellationToken))
                 return ServiceResult<IdDto>.Failed("managed_checkout");
             var payment = Payment.Create(request.OrderId, request.Amount, request.PaymentMethodId, userId.Value);

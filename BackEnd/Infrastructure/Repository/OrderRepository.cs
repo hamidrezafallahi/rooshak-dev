@@ -130,7 +130,7 @@ namespace OnlineShop.Infrastructure.Repositories
                 .Include(o => o.Items)
                 .FirstOrDefaultAsync(o => o.Id == orderId && !o.IsDeleted);
 
-            if (order == null) return null;
+            if (order == null || await _context.Set<CheckoutOperation>().AnyAsync(o => o.OrderId == order.Id)) return null;
 
             var offer = await _context.ProductOffers
                 .Include(po => po.Product)
@@ -149,8 +149,6 @@ namespace OnlineShop.Infrastructure.Repositories
 
         public async Task<bool> DeleteOrderByUserIdAsJobAsync(int orderId, int userId)
         {
-            // Durable checkout reservations are handled by their own transaction/expiry worker.
-            if (await _context.Set<CheckoutOperation>().AnyAsync(o => o.OrderId == orderId)) return false;
             var order = await _context.Orders
                 .FirstOrDefaultAsync(o =>
                     o.Id == orderId &&
@@ -158,7 +156,8 @@ namespace OnlineShop.Infrastructure.Repositories
                     !o.IsDeleted &&
                     (o.Status == OrderStatus.Pending || o.Status == OrderStatus.Confirmed));
 
-            if (order == null) return false;
+            // Durable checkout reservations are handled by their own transaction/expiry worker.
+            if (order == null || await _context.Set<CheckoutOperation>().AnyAsync(o => o.OrderId == order.Id)) return false;
             order.DeleteOrder(userId);
             var orderItems = await _context.OrderItems
                 .Where(oi => oi.OrderId == orderId)

@@ -31,11 +31,11 @@ function config() {
   } catch { return null; }
 }
 type Config = NonNullable<ReturnType<typeof config>>;
-type Receipt = { operationId: string; state: string; quoteRevision: string; finalPrice: number; priceUnit: string; approvalExpiresUnix: number; orderId: number | null };
+type Receipt = { operationId: string; state: string; quoteRevision: string; finalPrice: string; priceUnit: string; approvalExpiresUnix: number; orderId: number | null };
 type Review = {
   receipt: Receipt; clientId: string; addressName: string | null; fullAddress: string | null; city: string | null; state: string | null;
-  quote: { items: {name: string; variantName: string | null; variantValue: string | null; quantity: number; unitPrice: number}[];
-    merchandiseSubtotal: number; productDiscount: number; couponDiscount: number; shippingCost: number; finalPrice: number;
+  quote: { items: {name: string; variantName: string | null; variantValue: string | null; quantity: number; unitPrice: string}[];
+    merchandiseSubtotal: string; productDiscount: string; couponDiscount: string; shippingCost: string; finalPrice: string;
     shippingMethodTitle: string; paymentMethodTitle: string; priceUnit: string; };
 };
 function sign(cfg: Config, access: string, domain: string, id: string, revision: string, decision: string, expires: number) {
