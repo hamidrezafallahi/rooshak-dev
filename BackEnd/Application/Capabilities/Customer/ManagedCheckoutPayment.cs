@@ -41,6 +41,10 @@ public sealed record ManagedPaymentReceipt(Guid OperationId, Guid AttemptId, int
     decimal AmountToman, long AmountRial, string Currency, long? SettledUnix);
 public sealed record ManagedPaymentResult(string? Error, ManagedPaymentReceipt? Receipt, bool Dispatch = false,
     string? Authority = null, string? MerchantHash = null);
+public sealed record ManagedPaymentView(Guid OperationId, string QuoteRevision, int OrderId, string OrderState,
+    string? PaymentState, decimal AmountToman, long? AmountRial, bool CanStart, bool CanVerify, long? ReservationExpiresUnix,
+    Guid? AttemptId);
+public sealed record ManagedPaymentViewResult(string? Error, ManagedPaymentView? View);
 public sealed record ManagedGatewayRequestResult(string? Authority);
 public sealed record ManagedGatewayVerifyResult(string? Reference);
 
@@ -89,9 +93,46 @@ public sealed class ManagedCheckoutPayment(ICustomerCartTransaction tx, ICheckou
             p.Status == PaymentStatus.Pending).SingleOrDefaultAsync(ct);
     }
 
+    // Human view exposes no authority, merchant hash or provider reference.
+    public Task<ManagedPaymentViewResult> View(int actor, Guid id, ManagedGatewayIdentity identity, CancellationToken ct) =>
+        tx.ReadAsync<ManagedPaymentViewResult>(async token =>
+        {
+            if (!await Active(actor, token)) return new("forbidden", null);
+            var op = await Owned(actor, id, token);
+            if (op == null || op.OrderId == null) return new("not_found", null);
+            var q = Quote(op);
+            if (q == null) return new("checkout_invalid", null);
+            var sameMerchant = op.PaymentAttemptId == null || op.GatewayMerchantHash == identity.MerchantHash;
+            var canStart = false;
+            var canVerify = false;
+            if (sameMerchant && op.State == "committed" && op.ReservationExpiresUnix > Now() &&
+                q.IsOnline && ManagedPaymentMoney.TryRial(q.FinalPrice, out _) &&
+                await methods.Query(m => m.Id == op.PaymentMethodId && m.IsOnline && m.IsActive && !m.IsDeleted &&
+                    m.Code == identity.MethodCode).AnyAsync(token))
+            {
+                var order = await ExactOrder(op, q, token);
+                if (order != null)
+                {
+                    if (op.PaymentAttemptId == null) canStart = order.Payments.Count == 0;
+                    else if (op.PaymentState == "awaiting_payment" && ValidAuthority(op.GatewayAuthority))
+                    {
+                        var payment = await ExactPayment(op, q, token);
+                        canStart = payment != null && payment.TransactionId == op.GatewayAuthority &&
+                            order.Payments.Count == 1 && order.Payments.Single().Id == payment.Id;
+                    }
+                }
+            }
+            if (sameMerchant && op.State is ("committed" or "reconcile_required") &&
+                op.PaymentState is ("awaiting_payment" or "unknown") && ValidAuthority(op.GatewayAuthority))
+                canVerify = true; // Exact order and payment rechecked by ReadVerification.
+            long? amount = ManagedPaymentMoney.TryRial(q.FinalPrice, out var rial) ? rial : null;
+            return new(null, new(op.Id, op.QuoteRevision, op.OrderId.Value, op.State, op.PaymentState,
+                q.FinalPrice, amount, canStart, canVerify, op.ReservationExpiresUnix, op.PaymentAttemptId));
+        }, error => new(error, null), ct);
+
     // Human start action only. Dispatch=true is issued once, only after the durable
     // transaction commits. Unknown commit -> reconcile, never send a new request.
-    public Task<ManagedPaymentResult> Begin(int actor, Guid id, ManagedGatewayIdentity identity, CancellationToken ct)
+    public Task<ManagedPaymentResult> Begin(int actor, Guid id, ManagedGatewayIdentity identity, CancellationToken ct, string? expectedRevision = null)
     {
         if (actor <= 0 || id == Guid.Empty || !ValidIdentity(identity)) return Task.FromResult(Fail("invalid_request"));
         return tx.WriteAsync<ManagedPaymentResult>(async token =>
@@ -101,12 +142,23 @@ public sealed class ManagedCheckoutPayment(ICustomerCartTransaction tx, ICheckou
             if (op == null) return Fail("not_found");
             var q = Quote(op);
             if (q == null || op.OrderId == null) return Fail("checkout_invalid");
+            if (expectedRevision != null && op.QuoteRevision != expectedRevision) return Fail("quote_conflict");
             if (op.PaymentAttemptId != null)
             {
                 if (op.GatewayMerchantHash != identity.MerchantHash) return Fail("gateway_identity_changed");
                 // Replay never authorizes another outbound request.
-                var handoff = op.State == "committed" && op.ReservationExpiresUnix > Now() &&
-                    op.PaymentState == "awaiting_payment" ? op.GatewayAuthority : null;
+                string? handoff = null;
+                if (op.State == "committed" && op.ReservationExpiresUnix > Now() && op.PaymentState == "awaiting_payment" &&
+                    ValidAuthority(op.GatewayAuthority) &&
+                    await methods.Query(m => m.Id == op.PaymentMethodId && m.IsOnline && m.IsActive && !m.IsDeleted &&
+                        m.Code == identity.MethodCode).AnyAsync(token))
+                {
+                    var existingOrder = await ExactOrder(op, q, token);
+                    var existingPayment = await ExactPayment(op, q, token);
+                    if (existingOrder != null && existingPayment != null && existingPayment.TransactionId == op.GatewayAuthority &&
+                        existingOrder.Payments.Count == 1 && existingOrder.Payments.Single().Id == existingPayment.Id)
+                        handoff = op.GatewayAuthority;
+                }
                 return Result(op, q, authority: handoff);
             }
             if (op.State != "committed" || op.ReservationExpiresUnix == null || op.ReservationExpiresUnix <= Now())
@@ -160,12 +212,26 @@ public sealed class ManagedCheckoutPayment(ICustomerCartTransaction tx, ICheckou
     // Callback Status is never evidence of payment. Paid receipt replay needs no provider request.
     public Task<ManagedPaymentResult> ReadVerification(int actor, Guid id, string authority,
         ManagedGatewayIdentity identity, CancellationToken ct) =>
+        ReadVerificationCore(actor, id, authority, null, identity, ct);
+
+    // Human callback never supplies a provider authority or amount. Load both from the ledger.
+    public Task<ManagedPaymentResult> ReadStoredVerification(int actor, Guid id, string expectedRevision,
+        ManagedGatewayIdentity identity, CancellationToken ct) =>
+        ReadVerificationCore(actor, id, null, expectedRevision, identity, ct);
+
+    private Task<ManagedPaymentResult> ReadVerificationCore(int actor, Guid id, string? authority, string? expectedRevision,
+        ManagedGatewayIdentity identity, CancellationToken ct) =>
         tx.ReadAsync<ManagedPaymentResult>(async token =>
         {
             if (!await Active(actor, token)) return Fail("forbidden");
             var op = await Owned(actor, id, token);
-            if (op == null || op.GatewayMerchantHash != identity.MerchantHash ||
-                !ValidAuthority(authority) || op.GatewayAuthority != authority) return Fail("not_found");
+            if (op == null || op.GatewayMerchantHash != identity.MerchantHash) return Fail("not_found");
+            if (expectedRevision != null)
+            {
+                if (op.QuoteRevision != expectedRevision) return Fail("quote_conflict");
+                authority = op.GatewayAuthority;
+            }
+            if (!ValidAuthority(authority) || op.GatewayAuthority != authority) return Fail("not_found");
             var q = Quote(op);
             if (q == null) return Fail("checkout_invalid");
             if (op.PaymentState == "paid") return Result(op, q);
