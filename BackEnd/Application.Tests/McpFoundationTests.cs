@@ -39,9 +39,9 @@ public class McpFoundationTests
     }
 
     [Theory]
-    [InlineData(Environments.Development, false)]
-    [InlineData(Environments.Production, false)]
-    [InlineData(Environments.Production, true)]
+    [InlineData("Development", false)]
+    [InlineData("Production", false)]
+    [InlineData("Production", true)]
     public async Task Disabled_pilot_has_no_route(string environment, bool productionOptIn)
     {
         var b = Builder(environment, false);
@@ -53,14 +53,14 @@ public class McpFoundationTests
     }
 
     [Theory]
-    [InlineData(Environments.Production, null)]
-    [InlineData(Environments.Production, "false")]
+    [InlineData("Production", null)]
+    [InlineData("Production", "false")]
     [InlineData("Custom", "true")]
     public void Activation_without_production_opt_in_or_in_custom_environment_is_rejected(string environment, string? optIn)
     {
         var b = Builder(environment, true);
         if (optIn is not null) b.Configuration["AgentInterface:ProductionEnabled"] = optIn;
-        Assert.Throws<InvalidOperationException>(() => AgentInterfaceHosting.AddPilot(b.Services, b.Configuration, b.Environment));
+        Assert.Contains("explicit Production activation", Assert.Throws<InvalidOperationException>(() => AgentInterfaceHosting.AddPilot(b.Services, b.Configuration, b.Environment)).Message);
     }
 
     [Theory]
@@ -74,8 +74,8 @@ public class McpFoundationTests
     }
 
     [Theory]
-    [InlineData(Environments.Staging)]
-    [InlineData(Environments.Production)]
+    [InlineData("Staging")]
+    [InlineData("Production")]
     public async Task Guard_rejects_wrong_host_http_browser_origin_and_protected_paths(string environment)
     {
         var b = Builder(environment, true);
@@ -100,8 +100,8 @@ public class McpFoundationTests
     }
 
     [Theory]
-    [InlineData(Environments.Staging)]
-    [InlineData(Environments.Production)]
+    [InlineData("Staging")]
+    [InlineData("Production")]
     public async Task Sdk_discovery_and_invocation_expose_only_public_read_tools(string environment)
     {
         var b = Builder(environment, true);

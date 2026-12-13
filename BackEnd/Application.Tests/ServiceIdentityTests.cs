@@ -54,10 +54,14 @@ public sealed class ServiceIdentityTests
         return b;
     }
 
-    [Fact]
-    public void Identity_and_service_are_disabled_by_default()
+    [Theory]
+    [InlineData("Development", false)]
+    [InlineData("Production", false)]
+    [InlineData("Production", true)]
+    public void Identity_and_service_are_disabled_by_default(string environment, bool productionOptIn)
     {
-        var b = Builder();
+        var b = Builder(environment);
+        b.Configuration["AgentInterface:ProductionEnabled"] = productionOptIn.ToString();
         b.Configuration["ServiceIdentity:Enabled"] = "false";
         b.Configuration["AgentInterface:ServiceEnabled"] = "false";
         Assert.False(b.Services.AddServiceIdentity(b.Configuration, b.Environment));
@@ -74,7 +78,7 @@ public sealed class ServiceIdentityTests
     {
         var b = Builder(environment);
         if (optIn is not null) b.Configuration["AgentInterface:ProductionEnabled"] = optIn;
-        Assert.Throws<InvalidOperationException>(() => b.Services.AddServiceIdentity(b.Configuration, b.Environment));
+        Assert.Contains("explicit Production activation", Assert.Throws<InvalidOperationException>(() => b.Services.AddServiceIdentity(b.Configuration, b.Environment)).Message);
     }
 
     [Fact]
