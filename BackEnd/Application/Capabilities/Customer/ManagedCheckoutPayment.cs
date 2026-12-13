@@ -19,7 +19,7 @@ public sealed record ManagedGatewayIdentity(string MerchantHash, string MethodCo
         if (profile is not ("sandbox" or "production") || merchant == Guid.Empty ||
             string.IsNullOrWhiteSpace(methodCode) || methodCode.Length > 50) throw new ArgumentException("Invalid gateway identity.");
         var digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
-            "rooshak-zarinpal-irr-v1\n" + profile + "\n" + merchant.ToString("D") + "\n" + methodCode))).ToLowerInvariant();
+            "rooshak-zarinpal-irr-v1\n" + profile + "\n" + merchant.ToString("D")))).ToLowerInvariant();
         return new(digest, methodCode);
     }
 }
@@ -119,7 +119,9 @@ public sealed class ManagedCheckoutPayment(ICustomerCartTransaction tx, ICheckou
             var payment = Payment.Create(order.Id, q.FinalPrice, op.PaymentMethodId, actor);
             await payments.AddAsync(payment);
             await payments.SaveChangesAsync(token);
-            op.StartPayment(Guid.NewGuid(), payment.Id, rial, identity.MerchantHash, Now());
+            var now = Now();
+            if (op.ReservationExpiresUnix <= now) return Fail("reservation_unavailable");
+            op.StartPayment(Guid.NewGuid(), payment.Id, rial, identity.MerchantHash, now);
             await ledger.SaveAsync(token);
             return Result(op, q, dispatch: true);
         }, x => x.Error == null, Fail, ct);
@@ -136,7 +138,6 @@ public sealed class ManagedCheckoutPayment(ICustomerCartTransaction tx, ICheckou
                 return Fail("not_found");
             var q = Quote(op);
             if (q == null) return Fail("checkout_invalid");
-            if (op.PaymentState == "paid") return Result(op, q);
             if (op.GatewayAuthority != null)
                 return string.Equals(op.GatewayAuthority, answer.Authority, StringComparison.Ordinal) ? Result(op, q) : Fail("authority_conflict");
             if (op.State is not ("committed" or "reconcile_required") || op.PaymentState is not ("starting" or "unknown"))
@@ -169,10 +170,11 @@ public sealed class ManagedCheckoutPayment(ICustomerCartTransaction tx, ICheckou
             if (q == null) return Fail("checkout_invalid");
             if (op.PaymentState == "paid") return Result(op, q);
             if (op.State is not ("committed" or "reconcile_required") ||
-                op.PaymentState is not ("awaiting_payment" or "unknown") ||
-                await ExactOrder(op, q, token) == null) return Fail("reconcile_required");
+                op.PaymentState is not ("awaiting_payment" or "unknown")) return Fail("reconcile_required");
+            var order = await ExactOrder(op, q, token);
             var payment = await ExactPayment(op, q, token);
-            if (payment == null || payment.TransactionId != authority) return Fail("reconcile_required");
+            if (order == null || payment == null || payment.TransactionId != authority ||
+                order.Payments.Count != 1 || order.Payments.Single().Id != payment.Id) return Fail("reconcile_required");
             return Result(op, q, dispatch: true, authority: authority);
         }, Fail, ct);
 

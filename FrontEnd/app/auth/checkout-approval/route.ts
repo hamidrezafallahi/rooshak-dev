@@ -31,7 +31,7 @@ function config() {
   } catch { return null; }
 }
 type Config = NonNullable<ReturnType<typeof config>>;
-type Receipt = { operationId: string; state: string; quoteRevision: string; finalPrice: string; priceUnit: string; approvalExpiresUnix: number; orderId: number | null };
+type Receipt = { operationId: string; state: string; quoteRevision: string; finalPrice: string; priceUnit: string; approvalExpiresUnix: number; orderId: number | null; paymentState?: string | null };
 type Review = {
   receipt: Receipt; clientId: string; addressName: string | null; fullAddress: string | null; city: string | null; state: string | null; postalCode: string | null; phoneNumber: string | null;
   quote: { items: {name: string; variantName: string | null; variantValue: string | null; quantity: number; unitPrice: string}[];
@@ -57,7 +57,7 @@ async function upstream(cfg: Config, access: string, id: string, body?: URLSearc
 }
 function login() { return html('<p>برای تأیید سفارش ابتدا در تب جداگانه وارد حساب روشاک شوید و این صفحه را دوباره بارگذاری کنید.</p><a href="/fa/register" target="_blank" rel="noopener noreferrer">ورود</a>',401); }
 function receiptPage(r: Receipt) {
-  return html(`<p>وضعیت: <code>${esc(r.state)}</code></p><p>شناسه درخواست: <code>${esc(r.operationId)}</code></p>${r.orderId!=null?`<p>شماره سفارش: ${esc(r.orderId)}</p><p>این ثبت سفارش به معنی پرداخت نیست.</p>`:''}<p>مبلغ: ${esc(r.finalPrice)} تومان</p><p><a href="/auth/checkout-approval?id=${esc(r.operationId)}">بررسی مجدد وضعیت</a></p>`);
+  return html(`<p>وضعیت: <code>${esc(r.state)}</code></p><p>شناسه درخواست: <code>${esc(r.operationId)}</code></p>${r.orderId!=null?`<p>شماره سفارش: ${esc(r.orderId)}</p><p>${r.state==='paid'?'پرداخت سفارش تأیید شده است.':'این ثبت سفارش به معنی پرداخت نیست.'}</p>`:''}<p>مبلغ: ${esc(r.finalPrice)} تومان</p><p><a href="/auth/checkout-approval?id=${esc(r.operationId)}">بررسی مجدد وضعیت</a></p>`);
 }
 export async function GET(req: Request) {
   const cfg = config();

@@ -64,7 +64,7 @@ public static class CustomerCheckoutApprovalEndpoints
             review = new
             {
                 receipt = new { r.OperationId, r.State, r.QuoteRevision, finalPrice = Money(r.FinalPrice), r.PriceUnit,
-                    r.ApprovalExpiresUnix, r.OrderId, r.ReservationExpiresUnix },
+                    r.ApprovalExpiresUnix, r.OrderId, r.ReservationExpiresUnix, r.PaymentState },
                 review.ClientId, review.AddressName, review.FullAddress, review.City, review.State, review.PostalCode, review.PhoneNumber,
                 quote = new
                 {
