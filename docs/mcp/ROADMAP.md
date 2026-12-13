@@ -34,3 +34,5 @@ R-MCP-03A accepted: exact code HEAD ebb208016e424309a2b06f3513b55716d1a83b6f, al
 06C1 accepted at cf2b515f4019c9cdc5c745c178459092f26d8a5e; PR #15 merged. 06C2 implements independent human payment page, signed sandbox-only start/verify, safe callback, fresh-scope dispatch and known-authority reconciliation. CI pending. Next R-MCP-07 Studio content integration after green CI. Actual sandbox/production/browser acceptance and unresolved provider inquiry are release gates, not claimed complete.
 
 06C2 verified exact-head CI and PR #16 merge. 07A contract alignment and 07B/C implementation authored (default-off protected four tools, ledger, v2 signed destination, legacy fences); CI pending. 07D isolated real Studio Node acceptance remains before closing 07 or starting 08. Financial release gates unchanged.
+
+07A/B/C accepted at 5a217b336afdfe4a601646f266be7a41adae12e8 (three green CI). 07D cross-runtime gate authored, pending exact-head execution. Remain in 07 until mandatory real Node worker/TLS OAuth/MCP/PostgreSQL evidence passes. Next 08 after 07 acceptance, no production activation.
