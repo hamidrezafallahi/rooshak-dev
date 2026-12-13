@@ -35,10 +35,10 @@ public sealed class CustomerCartTests
                 return user;
             }
             var first = Make("cart-first");
-            var second = Make("cart-second");
-            db.Users.AddRange(first, second);
+            var secondCustomer = Make("cart-second");
+            db.Users.AddRange(first, secondCustomer);
             await db.SaveChangesAsync();
-            firstId = first.Id; secondId = second.Id;
+            firstId = first.Id; secondId = secondCustomer.Id;
             var category = Category.Create("cart-cat-" + suffix, "", "cart-cat-" + suffix, "", false, true, null, firstId);
             var brand = Brand.Create("cart-brand-" + suffix, "", firstId);
             db.Categories.Add(category); db.Brands.Add(brand);
