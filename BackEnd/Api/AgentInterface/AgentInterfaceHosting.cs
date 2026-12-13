@@ -16,15 +16,16 @@ public static class AgentInterfaceHosting
     {
         var publicEnabled = config.GetValue<bool>("AgentInterface:Enabled");
         var serviceEnabled = config.GetValue<bool>("AgentInterface:ServiceEnabled");
-        if (config.GetValue<bool>("AgentInterface:CustomerEnabled"))
-            throw new InvalidOperationException("Customer MCP is not implemented yet.");
-        if (!publicEnabled && !serviceEnabled) return false;
+        var customerEnabled = config.GetValue<bool>("AgentInterface:CustomerEnabled");
+        if (!publicEnabled && !serviceEnabled && !customerEnabled) return false;
         if (!env.IsDevelopment() && !env.IsStaging())
             throw new InvalidOperationException("MCP pilot is restricted to Development or Staging.");
         if (publicEnabled) _ = ExpectedOrigin(config);
         if (serviceEnabled && !config.GetValue<bool>("ServiceIdentity:Enabled"))
             throw new InvalidOperationException("Workload MCP requires service identity.");
         if (serviceEnabled) _ = ServiceIdentityHosting.Resource(config);
+        if (customerEnabled && !CustomerOAuth.Enabled(config)) throw new InvalidOperationException("Customer MCP requires identity.");
+        if (customerEnabled) _ = CustomerOAuth.Resource(config);
         services.AddHttpContextAccessor();
         services.AddMcpServer().WithHttpTransport(options =>
         {
@@ -66,6 +67,9 @@ public static class AgentInterfaceHosting
                 else if (serviceEnabled && http.Request.Path.Value == ServiceIdentityHosting.McpPath)
                     tools.Add(McpServerTool.Create(typeof(ServiceIdentityTool).GetMethod(nameof(ServiceIdentityTool.Health))!,
                         target: null, options: new() { Services = http.RequestServices }));
+                else if (customerEnabled && http.Request.Path.Value == CustomerOAuth.McpPath)
+                    tools.Add(McpServerTool.Create(typeof(CustomerIdentityTool).GetMethod(nameof(CustomerIdentityTool.Health))!,
+                        target: null, options: new() { Services = http.RequestServices }));
                 session.ToolCollection = tools;
                 return Task.CompletedTask;
             };
@@ -86,15 +90,17 @@ public static class AgentInterfaceHosting
     {
         var publicOrigin = app.Configuration.GetValue<bool>("AgentInterface:Enabled") ? ExpectedOrigin(app.Configuration) : null;
         var serviceOrigin = app.Configuration.GetValue<bool>("AgentInterface:ServiceEnabled") ? new Uri(ServiceIdentityHosting.Resource(app.Configuration)) : null;
+        var customerOrigin = CustomerOAuth.Enabled(app.Configuration) ? new Uri(CustomerOAuth.Resource(app.Configuration)) : null;
         app.Use(async (http, next) =>
         {
             var service = http.Request.Path.Value is ServiceIdentityHosting.McpPath or ServiceIdentityHosting.MetadataPath;
-            if (http.Request.Path.StartsWithSegments(Path) || service)
+            var customer = http.Request.Path.Value is CustomerOAuth.McpPath or CustomerOAuth.MetadataPath;
+            if (http.Request.Path.StartsWithSegments(Path) || service || customer)
             {
                 http.Response.Headers.CacheControl = "no-store";
                 http.Response.Headers["X-Request-Id"] = http.TraceIdentifier;
-                var expected = service ? serviceOrigin : publicOrigin;
-                if (expected is null || (!service && http.Request.Path.Value != Path))
+                var expected = customer ? customerOrigin : service ? serviceOrigin : publicOrigin;
+                if (expected is null || (!service && !customer && http.Request.Path.Value != Path))
                 { http.Response.StatusCode = 404; return; }
                 if (!http.Request.IsHttps ||
                     !string.Equals(http.Request.Host.Host, expected.Host, StringComparison.OrdinalIgnoreCase) ||
@@ -105,11 +111,11 @@ public static class AgentInterfaceHosting
                 if (size is { IsReadOnly: false }) size.MaxRequestBodySize = MaxBodyBytes;
                 if (http.Request.ContentLength > MaxBodyBytes)
                 { http.Response.StatusCode = 413; return; }
-                if (http.Request.Path.Value == ServiceIdentityHosting.McpPath)
+                if (http.Request.Path.Value is ServiceIdentityHosting.McpPath or CustomerOAuth.McpPath)
                     http.Response.OnStarting(() =>
                     {
                         if (http.Response.StatusCode == 401)
-                            http.Response.Headers.Append("WWW-Authenticate", $"Bearer resource_metadata=\"{expected.GetLeftPart(UriPartial.Authority)}{ServiceIdentityHosting.MetadataPath}\"");
+                            http.Response.Headers.Append("WWW-Authenticate", $"Bearer resource_metadata=\"{expected.GetLeftPart(UriPartial.Authority)}{(customer ? CustomerOAuth.MetadataPath : ServiceIdentityHosting.MetadataPath)}\"");
                         return Task.CompletedTask;
                     });
                 var original = http.RequestAborted;
@@ -137,6 +143,17 @@ public static class AgentInterfaceHosting
     public static void MapPilot(WebApplication app)
     {
         if (app.Configuration.GetValue<bool>("AgentInterface:Enabled")) app.MapMcp(Path).AllowAnonymous();
+        if (CustomerOAuth.Enabled(app.Configuration))
+        {
+            app.MapMcp(CustomerOAuth.McpPath).RequireAuthorization(CustomerOAuth.McpPolicy);
+            app.MapGet(CustomerOAuth.MetadataPath, () => Results.Json(new
+            {
+                resource = CustomerOAuth.Resource(app.Configuration),
+                authorization_servers = new[] { app.Configuration["ServiceIdentity:Issuer"] },
+                scopes_supported = CustomerOAuth.Scopes,
+                bearer_methods_supported = new[] { "header" }
+            })).AllowAnonymous();
+        }
         if (app.Configuration.GetValue<bool>("AgentInterface:ServiceEnabled"))
         {
             app.MapMcp(ServiceIdentityHosting.McpPath).RequireAuthorization(ServiceIdentityPolicies.ReadPolicy);

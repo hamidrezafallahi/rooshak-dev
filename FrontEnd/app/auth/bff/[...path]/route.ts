@@ -23,6 +23,11 @@ type RouteContext = {
 };
 
 async function proxyToBackend(req: NextRequest, pathParts: string[]) {
+  // OAuth consent uses the dedicated CSRF-bound bridge, never the generic cookie proxy.
+  const first = pathParts[0]?.toLowerCase();
+  if (first === 'service-identity' || first === 'customer-oauth') {
+    return NextResponse.json({ error: 'not_found' }, { status: 404 });
+  }
   const path = pathParts.map(encodeURIComponent).join('/');
   const incomingUrl = new URL(req.url);
   const targetUrl = `${serverApiBaseUrl}/${path}${incomingUrl.search}`;

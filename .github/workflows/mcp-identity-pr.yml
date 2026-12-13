@@ -10,6 +10,7 @@ on:
       - 'BackEnd/Infrastructure/Persistence/ServiceIdentityDbContext.cs'
       - 'BackEnd/Infrastructure/Migrations/ServiceIdentity/**'
       - 'BackEnd/Application.Tests/ServiceIdentity*Tests.cs'
+      - 'BackEnd/Application.Tests/CustomerOAuthTests.cs'
       - '.github/workflows/mcp-identity-pr.yml'
 permissions:
   contents: read
@@ -52,4 +53,4 @@ jobs:
         with:
           name: rooshak-service-identity-migration-review
           path: service-identity.sql
-      - run: dotnet test BackEnd/Application.Tests/Application.Tests.csproj --no-build --filter "FullyQualifiedName~ServiceIdentityTests|FullyQualifiedName~CatalogApiKeyTests"
+      - run: dotnet test BackEnd/Application.Tests/Application.Tests.csproj --no-build --filter "FullyQualifiedName~ServiceIdentityTests|FullyQualifiedName~CustomerOAuthTests|FullyQualifiedName~CatalogApiKeyTests"
