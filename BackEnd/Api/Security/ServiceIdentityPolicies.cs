@@ -17,8 +17,21 @@ public static class ServiceIdentityPolicies
     public const string SeoPolicy = "WorkloadSeoRead";
     public const string EntryPolicy = "WorkloadMcpEntry";
     internal const string EntryScope = "__workload_entry";
-    public static readonly string[] Scopes = [ReadScope, DraftScope, PublishScope, SeoScope];
-    public static bool IsKnownScope(string scope) => scope is ReadScope or DraftScope or PublishScope or SeoScope;
+    public const string CatalogScope = "admin.catalog.read";
+    public const string InventoryScope = "admin.inventory.read";
+    public const string PricingScope = "admin.pricing.read";
+    public const string DiscountsScope = "admin.discounts.read";
+    public const string OrdersScope = "admin.orders.read";
+    public static readonly string[] AdminScopes = [CatalogScope, InventoryScope, PricingScope, DiscountsScope, OrdersScope];
+    public static readonly string[] Scopes = [ReadScope, DraftScope, PublishScope, SeoScope, ..AdminScopes];
+    public static bool IsKnownScope(string scope) => Scopes.Contains(scope, StringComparer.Ordinal);
+    public static bool IsIndependentScope(string scope) => scope == SeoScope || AdminScopes.Contains(scope, StringComparer.Ordinal);
+    public static string AdminPolicy(string scope) => "Workload:" + scope;
+    public static bool IndependentAllowed(IConfiguration config, string id, string scope) =>
+        scope == SeoScope ? SeoAllowed(config, id) :
+        AdminScopes.Contains(scope, StringComparer.Ordinal) &&
+        config.GetValue<bool>("AdminMcp:Enabled") &&
+        config.GetValue<bool>("AdminMcp:Clients:" + id + ":" + scope);
     public static bool SeoAllowed(IConfiguration config, string id) =>
         config.GetValue<bool>("SeoMcp:Enabled") && config.GetValue<bool>("SeoMcp:Clients:" + id);
     public static void AddPolicy(AuthorizationOptions options, string name, string scope) =>
@@ -40,13 +53,13 @@ public sealed class ServiceScopeHandler(IOpenIddictApplicationManager applicatio
             !ServiceIdentityHosting.IsAllowedClient(config, id)) return;
         // Entry is OR, not a bypass: each candidate must satisfy the same live scope/grant checks.
         var candidates = requirement.Scope == ServiceIdentityPolicies.EntryScope
-            ? new[] { ServiceIdentityPolicies.ReadScope, ServiceIdentityPolicies.SeoScope }
+            ? new[] { ServiceIdentityPolicies.ReadScope, ServiceIdentityPolicies.SeoScope }.Concat(ServiceIdentityPolicies.AdminScopes).ToArray()
             : new[] { requirement.Scope };
         var allowed = candidates.Where(scope => ServiceIdentityPolicies.IsKnownScope(scope)
             && context.User.HasScope(scope)
-            && (scope != ServiceIdentityPolicies.SeoScope ||
-                (ServiceIdentityPolicies.SeoAllowed(config, id) &&
-                 context.User.GetScopes().SequenceEqual(new[] { ServiceIdentityPolicies.SeoScope })))).ToArray();
+            && (!ServiceIdentityPolicies.IsIndependentScope(scope) ||
+                (ServiceIdentityPolicies.IndependentAllowed(config, id, scope) &&
+                 context.User.GetScopes().SequenceEqual(new[] { scope }, StringComparer.Ordinal)))).ToArray();
         if (allowed.Length == 0) return;
         var resource = ServiceIdentityHosting.Resource(config);
         if (!context.User.GetAudiences().SequenceEqual(new[] { resource }, StringComparer.Ordinal)) return;

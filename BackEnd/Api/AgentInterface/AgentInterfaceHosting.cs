@@ -18,6 +18,8 @@ public static class AgentInterfaceHosting
         var publicEnabled = config.GetValue<bool>("AgentInterface:Enabled");
         var serviceEnabled = config.GetValue<bool>("AgentInterface:ServiceEnabled");
         var customerEnabled = config.GetValue<bool>("AgentInterface:CustomerEnabled");
+        if (config.GetValue<bool>("AdminMcp:Enabled") && !serviceEnabled)
+            throw new InvalidOperationException("Administrative MCP requires protected service MCP.");
         if (config.GetValue<bool>("SeoMcp:Enabled") && !serviceEnabled)
             throw new InvalidOperationException("SEO MCP requires protected service MCP.");
         if (config.GetValue<bool>("ContentIntegration:Enabled") && !serviceEnabled)
@@ -73,6 +75,8 @@ public static class AgentInterfaceHosting
                 {
                     if (await WorkloadSeoTools.IsAuthorized(http))
                         WorkloadSeoTools.AddTools(http, tools);
+                    else if (await WorkloadAdminTools.AuthorizedScope(http) is { } adminScope)
+                        WorkloadAdminTools.AddAuthorizedTool(http, tools, adminScope);
                     else if (http.RequestServices.GetRequiredService<IConfiguration>().GetValue<bool>("ContentIntegration:Enabled"))
                         await WorkloadContentTools.AddAuthorizedTools(http, tools);
                     else
