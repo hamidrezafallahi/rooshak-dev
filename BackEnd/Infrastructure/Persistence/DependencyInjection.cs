@@ -93,6 +93,8 @@ namespace OnlineShop.Infrastructure
             services.AddHostedService<AutoBackupHostedService>();
             services.AddScoped<ISampleSeedService, SampleSeedService>();
             services.AddHttpClient<IPaymentGateway, ZarinpalPaymentGateway>();
+            services.AddHttpClient<ManagedZarinpalGateway>()
+                .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
             services.AddScoped<IProductSpecificationRepository, ProductSpecificationRepository>();
             services.AddScoped<IBlogTagRepository, BlogTagRepository>();
             services.AddScoped<IUserTagRepository, UserTagRepository>();
