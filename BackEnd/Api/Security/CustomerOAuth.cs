@@ -129,6 +129,7 @@ public static class CustomerOAuth
         app.MapPost("/api/customer-oauth/grants/{id}/revoke", RevokeGrant).RequireAuthorization(HumanPolicy);
         app.MapPost("/api/customer-oauth/grants/revoke-all", RevokeAll).RequireAuthorization(HumanPolicy);
         CustomerCheckoutApprovalEndpoints.Map(app);
+        ManagedPaymentEndpoints.Map(app);
     }
 
     private static IResult Error(string error) => Results.Forbid(new AuthenticationProperties(new Dictionary<string, string?>
