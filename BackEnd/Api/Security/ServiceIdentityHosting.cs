@@ -113,8 +113,10 @@ public static class ServiceIdentityHosting
         return certificate;
     }
 
+    // Force the minimal API route-handler overload. RequestDelegate accepts Task<IResult>
+    // as Task and silently discards SignIn/Forbid (ASP0016).
     public static void MapServiceIdentityEndpoints(this WebApplication app) =>
-        app.MapPost(TokenPath, IssueToken).AllowAnonymous();
+        app.MapPost(TokenPath, (Delegate)IssueToken).AllowAnonymous();
 
     private static IResult Deny(string error) => Results.Forbid(new AuthenticationProperties(new Dictionary<string, string?>
     {

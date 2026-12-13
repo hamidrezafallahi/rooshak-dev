@@ -136,7 +136,9 @@ public sealed class ServiceIdentityTests
             using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
             Assert.False(body.RootElement.TryGetProperty("refresh_token", out _));
             Assert.InRange(body.RootElement.GetProperty("expires_in").GetInt64(), 1L, 300L);
-            return body.RootElement.GetProperty("access_token").GetString()!;
+            var token = body.RootElement.GetProperty("access_token").GetString();
+            Assert.False(string.IsNullOrWhiteSpace(token));
+            return token!;
         }
         async Task<HttpResponseMessage> Raw(string path, string? token)
         {
@@ -165,7 +167,12 @@ public sealed class ServiceIdentityTests
         Assert.Equal(HttpStatusCode.Unauthorized, noToken.StatusCode);
         Assert.Contains("resource_metadata", string.Join(",", noToken.Headers.WwwAuthenticate));
         using var noResource = await Exchange(secret, null);
-        Assert.False(noResource.IsSuccessStatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, noResource.StatusCode);
+        using (var deniedBody = JsonDocument.Parse(await noResource.Content.ReadAsStringAsync()))
+        {
+            Assert.Equal("invalid_target", deniedBody.RootElement.GetProperty("error").GetString());
+            Assert.False(deniedBody.RootElement.TryGetProperty("access_token", out _));
+        }
         using var wrongResource = await Exchange(secret, "https://localhost/mcp/customer");
         Assert.False(wrongResource.IsSuccessStatusCode);
         using var emptyResource = await Exchange(secret, "");
