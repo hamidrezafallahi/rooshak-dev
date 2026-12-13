@@ -34,3 +34,5 @@
 09: 08 CI accepted 49102238983/49102238951/49102238896/49102238903 on 9916415d6ac5ec7888531c28c8679826635fdca8. PR #18 open; dependent 09 branch uses that exact head. Five admin read tools authored with independent exact scope/client markers, no writes, no migration. CI pending. See ADMIN-REPORTS.md.
 
 10: verified 09 four green checks on 9cc94f2c698b5d11bf25a248e58f81b5615618d7. #18 merged externally, #19 open. Independent Python raw TLS MCP client and actual PostgreSQL SEO/admin reads added to existing cross-runtime CI. Customer reconnect/current grant checks added. No runtime change or new dependency. CI pending. See CLIENT-COMPATIBILITY.md.
+
+11: verified 10 all four green at c16b94c412691194fa34867e8a62760dba8ffbbe. Added database readiness probe and actual no-push production Docker candidate, explicit off env defaults and release handoff. No new schema or tool changes. Exact-head CI pending; operational and financial blockers remain; no production authorization. See RELEASE-READINESS.md.
