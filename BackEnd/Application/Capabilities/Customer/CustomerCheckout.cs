@@ -13,7 +13,10 @@ public sealed record CheckoutQuote(string QuoteRevision, string CartRevision, in
     string ShippingMethodTitle, int PaymentMethodId, string PaymentMethodTitle, bool IsOnline,
     IReadOnlyList<CartLine> Items, decimal MerchandiseSubtotal, decimal ProductDiscount, decimal CouponDiscount,
     decimal ShippingCost, decimal FinalPrice, string PriceUnit, bool RequiresCustomerConfirmation);
-public sealed record CheckoutQuoteResult(string? Error, CheckoutQuote? Quote);
+public sealed record CheckoutQuoteResult(string? Error, CheckoutQuote? Quote)
+{
+    internal int? CouponId { get; init; }
+}
 public sealed record PreviewMyCheckout(int CustomerId, string ExpectedCartRevision, int ShippingAddressId,
     int ShippingMethodId, int PaymentMethodId, string? Coupon = null) : IRequest<CheckoutQuoteResult>;
 public sealed record ListCheckoutPaymentMethods(int CustomerId, int AfterId = 0, int Limit = 20) : IRequest<CheckoutPaymentMethods>;
@@ -50,12 +53,18 @@ public sealed class CustomerCheckoutHandler(CustomerCartHandler cart, ICustomerC
         if (!CustomerCartHandler.ValidRevision(r.ExpectedCartRevision) || r.ShippingAddressId <= 0 ||
             r.ShippingMethodId <= 0 || r.PaymentMethodId <= 0)
             return Task.FromResult(Fail("invalid_request"));
-        return transaction.ReadAsync<CheckoutQuoteResult>(async token =>
-        {
+        return transaction.ReadAsync<CheckoutQuoteResult>(token => QuoteWithinTransaction(r, token), Fail, ct);
+    }
+
+    // Only a transaction owner may call this; legacy human checkout can derive current revision in the same snapshot.
+    internal async Task<CheckoutQuoteResult> QuoteWithinTransaction(PreviewMyCheckout r, CancellationToken token, bool deriveRevision = false)
+    {
+            if (r.ShippingAddressId <= 0 || r.ShippingMethodId <= 0 || r.PaymentMethodId <= 0 ||
+                (!deriveRevision && !CustomerCartHandler.ValidRevision(r.ExpectedCartRevision))) return Fail("invalid_request");
             var current = await cart.ReadWithinTransaction(new(r.CustomerId, r.Coupon), token);
             if (current.Error != null) return Fail(current.Error);
             var view = current.Cart!;
-            if (!string.Equals(view.Revision, r.ExpectedCartRevision, StringComparison.Ordinal)) return Fail("cart_conflict");
+            if (!deriveRevision && !string.Equals(view.Revision, r.ExpectedCartRevision, StringComparison.Ordinal)) return Fail("cart_conflict");
             if (!view.Valid) return Fail("cart_invalid");
             if (r.Coupon != null && current.CouponValid != true) return Fail("coupon_unavailable");
 
@@ -90,9 +99,8 @@ public sealed class CustomerCheckoutHandler(CustomerCartHandler cart, ICustomerC
                 address, shipping = method, payment, couponId = current.CouponId,
                 subtotal, productDiscount, couponDiscount, shippingCost, final, currency = "toman"
             }))).ToLowerInvariant();
-            return new(null, new(digest, view.Revision, address.Id, method.Id, method.Title, payment.Id,
+            return new CheckoutQuoteResult(null, new(digest, view.Revision, address.Id, method.Id, method.Title, payment.Id,
                 payment.Title, payment.IsOnline, view.Items, subtotal, productDiscount, couponDiscount, shippingCost, final,
-                "toman", true));
-        }, Fail, ct);
+                "toman", true)) { CouponId = current.CouponId };
     }
 }

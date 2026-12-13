@@ -12,17 +12,6 @@ public interface IOrderRepository : IRepository<Order>
 
     Task<OrderReadModel?> AddItemToOrderAsync(int orderId, int productOfferId, int quantity, int currentUserId);
      Task<bool> DeleteOrderByUserIdAsJobAsync(int orderId, int userId);
-    // ===================== Create Order =====================
-    Task<int> CreateOrderFromCartAsync(
-        int currentUserId,
-        int shippingAddressId,
-        int shippingMethodId,
-        int paymentMethodId,
-        decimal shippingCost,
-        decimal discountAmount,
-        int? discountCodeId
-    );
-
     // ===================== Update Order =====================
     Task<bool> UpdateOrderDetailsAsync(
         int orderId,

@@ -101,7 +101,7 @@ namespace OnlineShop.Domain.Entities
             if (quantity <= 0)
                 throw new DomainException("تعداد باید بیشتر از صفر باشد.");
 
-            var existing = Items.FirstOrDefault(i => i.OrderId == offer.Id);
+            var existing = Items.FirstOrDefault(i => !i.IsDeleted && i.ProductOfferId == offer.Id);
             if (existing != null)
             {
                 existing.IncreaseQuantity(quantity, currentUserId);

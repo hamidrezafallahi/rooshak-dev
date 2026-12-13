@@ -172,42 +172,6 @@ namespace OnlineShop.Infrastructure.Repositories
             return true;
         }
 
-        public async Task<int> CreateOrderFromCartAsync(
-            int currentUserId,
-            int shippingAddressId,
-            int shippingMethodId,
-            int paymentMethodId,
-            decimal shippingCost,
-            decimal discountAmount,
-            int? discountCodeId)
-        {
-            var cart = await _context.Carts
-                .Include(c => c.Items)
-                    .ThenInclude(i => i.ProductOffer)
-                .FirstOrDefaultAsync(c => c.UserId == currentUserId && !c.IsDeleted);
-
-            if (cart == null || !cart.Items.Any()) return 0;
-
-            var order = Order.Create(
-                currentUserId,
-                shippingAddressId,
-                shippingMethodId,
-                paymentMethodId,
-                shippingCost,
-                discountAmount,
-                discountCodeId);
-
-            foreach (var item in cart.Items.Where(i => !i.IsDeleted))
-            {
-                item.ProductOffer.DecreaseInventory(item.Quantity, currentUserId);
-                order.AddItem(item.ProductOffer, item.Quantity, currentUserId);
-                item.Delete(currentUserId);
-            }
-
-            await _context.Orders.AddAsync(order);
-            await _context.SaveChangesAsync();
-            return order.Id;
-        }
         public async Task<bool> UpdateOrderDetailsAsync(
             int orderId,
             int? shippingAddressId,
