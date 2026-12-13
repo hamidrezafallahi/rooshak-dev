@@ -23,3 +23,5 @@ All flags default off; current MCP pilot restricted to Development/Staging. Appl
 
 ## Acceptance
 Current CI uses existing disposable PostgreSQL and OAuth SDK test suites. New migration DDL is applied on test schema created from current model (not a replay of every production migration), idempotent SQL artifact emitted. Tests cover exact key replay, owner/client/grant/revision binding, no approval by agent/unsigned form, denial, revoked-grant rollback, concurrent decisions and expiry, synthetic payment row requiring reconciliation. No real customer, order, payment gateway, deployment, or staging browser test performed. Exact-head CI pending.
+
+06C1: payment metadata and safe receipt paymentState are added to the existing ledger, not exposed as MCP or human payment endpoint. Managed payment remains fenced from legacy REST. Apply 20261213080000_ManagedCheckoutPayment after the 06B2 migration before launch. See MANAGED-PAYMENT.md. Do not enable managed checkout commit on real customers until controlled human payment and reconciliation in 06C2 plus final release gates.

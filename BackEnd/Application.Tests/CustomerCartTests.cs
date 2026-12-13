@@ -454,20 +454,20 @@ public sealed class CustomerCartTests
             await using var db = new AppDbContext(options);
             return await Managed(db).Begin(actor ?? firstId, id, merchant ?? gateway, CancellationToken.None);
         }
-        async Task<ManagedPaymentResult> RecordStart(Guid id, Guid attempt, string? authority)
+        async Task<ManagedPaymentResult> RecordStart(Guid id, Guid attemptId, string? providerAuthority)
         {
             await using var db = new AppDbContext(options);
-            return await Managed(db).RecordRequest(firstId, id, attempt, gateway, new(authority), CancellationToken.None);
+            return await Managed(db).RecordRequest(firstId, id, attemptId, gateway, new(providerAuthority), CancellationToken.None);
         }
-        async Task<ManagedPaymentResult> CheckVerification(Guid id, string authority, ManagedGatewayIdentity? merchant = null)
+        async Task<ManagedPaymentResult> CheckVerification(Guid id, string providerAuthority, ManagedGatewayIdentity? merchant = null)
         {
             await using var db = new AppDbContext(options);
-            return await Managed(db).ReadVerification(firstId, id, authority, merchant ?? gateway, CancellationToken.None);
+            return await Managed(db).ReadVerification(firstId, id, providerAuthority, merchant ?? gateway, CancellationToken.None);
         }
-        async Task<ManagedPaymentResult> Settle(Guid id, Guid attempt, string authority, string? reference)
+        async Task<ManagedPaymentResult> Settle(Guid id, Guid attemptId, string providerAuthority, string? reference)
         {
             await using var db = new AppDbContext(options);
-            return await Managed(db).RecordVerification(firstId, id, attempt, authority, gateway, new(reference), CancellationToken.None);
+            return await Managed(db).RecordVerification(firstId, id, attemptId, providerAuthority, gateway, new(reference), CancellationToken.None);
         }
         async Task<CheckoutReceipt> CreateManagedOrder()
         {
