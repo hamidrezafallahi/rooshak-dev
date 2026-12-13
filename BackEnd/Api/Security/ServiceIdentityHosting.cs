@@ -37,7 +37,7 @@ public static class ServiceIdentityHosting
     {
         if (!configuration.GetValue<bool>("ServiceIdentity:Enabled"))
         {
-            if (configuration.GetValue<bool>("AgentInterface:ServiceEnabled"))
+            if (configuration.GetValue<bool>("AgentInterface:ServiceEnabled") || configuration.GetValue<bool>("AgentInterface:CustomerEnabled"))
                 throw new InvalidOperationException("Workload MCP requires service identity.");
             return false;
         }
@@ -54,6 +54,8 @@ public static class ServiceIdentityHosting
             throw new InvalidOperationException("Service identity must use a separate database.");
         var issuer = Issuer(configuration);
         var resource = Resource(configuration);
+        var customerEnabled = CustomerOAuth.Enabled(configuration);
+        if (customerEnabled) _ = CustomerOAuth.ConsentOrigin(configuration);
         X509Certificate2? signing = null, encryption = null;
         if (!environment.IsDevelopment())
         {
@@ -75,6 +77,16 @@ public static class ServiceIdentityHosting
                 new Uri(issuer.GetLeftPart(UriPartial.Authority) + "/.well-known/oauth-authorization-server/api/service-identity/"));
             options.SetJsonWebKeySetEndpointUris(new Uri(issuer, "jwks"));
             options.AllowClientCredentialsFlow();
+            if (customerEnabled)
+            {
+                options.SetAuthorizationEndpointUris(new Uri(issuer, "authorize"));
+                options.AllowAuthorizationCodeFlow();
+                options.RequireProofKeyForCodeExchange();
+                options.SetAuthorizationCodeLifetime(TimeSpan.FromMinutes(2));
+                options.RegisterResources(CustomerOAuth.Resource(configuration));
+                options.RegisterScopes(CustomerOAuth.Scopes);
+                options.UseAspNetCore().EnableAuthorizationEndpointPassthrough();
+            }
             options.RegisterResources(resource);
             options.RegisterScopes(ServiceIdentityPolicies.Scopes);
             options.SetAccessTokenLifetime(TimeSpan.FromMinutes(5));
@@ -85,10 +97,12 @@ public static class ServiceIdentityHosting
         {
             options.UseLocalServer();
             options.AddAudiences(resource);
+            if (customerEnabled) options.AddAudiences(CustomerOAuth.Resource(configuration));
             options.EnableTokenEntryValidation();
             options.UseAspNetCore();
         });
         services.AddScoped<IAuthorizationHandler, ServiceScopeHandler>();
+        if (customerEnabled) CustomerOAuth.AddAuthorization(services);
         services.AddAuthorization(options =>
         {
             ServiceIdentityPolicies.AddPolicy(options, ServiceIdentityPolicies.ReadPolicy, ServiceIdentityPolicies.ReadScope);
@@ -115,8 +129,11 @@ public static class ServiceIdentityHosting
 
     // Force the minimal API route-handler overload. RequestDelegate accepts Task<IResult>
     // as Task and silently discards SignIn/Forbid (ASP0016).
-    public static void MapServiceIdentityEndpoints(this WebApplication app) =>
+    public static void MapServiceIdentityEndpoints(this WebApplication app)
+    {
         app.MapPost(TokenPath, (Delegate)IssueToken).AllowAnonymous();
+        if (CustomerOAuth.Enabled(app.Configuration)) CustomerOAuth.MapEndpoints(app);
+    }
 
     private static IResult Deny(string error) => Results.Forbid(new AuthenticationProperties(new Dictionary<string, string?>
     {
@@ -127,6 +144,7 @@ public static class ServiceIdentityHosting
     {
         var request = context.GetOpenIddictServerRequest();
         if (request is null) return Results.NotFound();
+        if (request.IsAuthorizationCodeGrantType()) return await CustomerOAuth.ExchangeCode(context, request);
         // OpenIddict can normalize/infer resources for a registered client. Our MCP
         // contract requires the caller to explicitly send exactly one resource in
         // the original form, not merely obtain the correct effective audience.

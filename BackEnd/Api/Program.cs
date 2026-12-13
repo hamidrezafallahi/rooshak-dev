@@ -21,12 +21,14 @@ public class Program
     {
         var builder = WebApplication.CreateBuilder(args);
         // Provisioning is an operator-only process; never initialize the shop or Hangfire.
-        if (builder.Configuration["rooshak-service-client"] is string operation)
+        if (builder.Configuration["rooshak-service-client"] is string || builder.Configuration["rooshak-customer-client"] is string)
         {
             if (!builder.Services.AddServiceIdentity(builder.Configuration, builder.Environment))
                 throw new InvalidOperationException("Service identity is disabled.");
             await using var operatorApp = builder.Build();
-            await ServiceIdentityHosting.RunProvisioningAsync(operatorApp, operation);
+            if (builder.Configuration["rooshak-service-client"] is string operation)
+                await ServiceIdentityHosting.RunProvisioningAsync(operatorApp, operation);
+            else await CustomerOAuth.TryRunProvisioningAsync(operatorApp);
             return;
         }
 
