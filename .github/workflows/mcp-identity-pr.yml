@@ -1,0 +1,55 @@
+name: MCP service identity PR
+on:
+  pull_request:
+    branches: [master]
+    paths:
+      - 'BackEnd/Api/Security/**'
+      - 'BackEnd/Api/AgentInterface/**'
+      - 'BackEnd/Api/Program.cs'
+      - 'BackEnd/**/*.csproj'
+      - 'BackEnd/Infrastructure/Persistence/ServiceIdentityDbContext.cs'
+      - 'BackEnd/Infrastructure/Migrations/ServiceIdentity/**'
+      - 'BackEnd/Application.Tests/ServiceIdentity*Tests.cs'
+      - '.github/workflows/mcp-identity-pr.yml'
+permissions:
+  contents: read
+jobs:
+  identity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: identity_ci
+          POSTGRES_PASSWORD: disposable-ci-only
+          POSTGRES_DB: rooshak_identity_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U identity_ci -d rooshak_identity_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      ConnectionStrings__ServiceIdentity: Host=127.0.0.1;Port=5432;Database=rooshak_identity_ci;Username=identity_ci;Password=disposable-ci-only
+      ROOSHAK_IDENTITY_TEST_CONNECTION: Host=127.0.0.1;Port=5432;Database=rooshak_identity_ci;Username=identity_ci;Password=disposable-ci-only
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet restore BackEnd/OnlineShop.sln
+      - run: dotnet tool install --global dotnet-ef --version 10.0.16
+      - run: dotnet build BackEnd/OnlineShop.sln --no-restore
+      - name: Verify committed identity model and generate review SQL
+        run: |
+          dotnet ef migrations has-pending-model-changes --no-build --context ServiceIdentityDbContext --project BackEnd/Infrastructure/Infrastructure.csproj --startup-project BackEnd/Api/Api.csproj
+          dotnet ef migrations script --no-build --idempotent --context ServiceIdentityDbContext --project BackEnd/Infrastructure/Infrastructure.csproj --startup-project BackEnd/Api/Api.csproj --output service-identity.sql
+      - name: Apply only the identity migration to disposable PostgreSQL
+        run: dotnet ef database update --no-build --context ServiceIdentityDbContext --project BackEnd/Infrastructure/Infrastructure.csproj --startup-project BackEnd/Api/Api.csproj
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rooshak-service-identity-migration-review
+          path: service-identity.sql
+      - run: dotnet test BackEnd/Application.Tests/Application.Tests.csproj --no-build --filter "FullyQualifiedName~ServiceIdentityTests|FullyQualifiedName~CatalogApiKeyTests"

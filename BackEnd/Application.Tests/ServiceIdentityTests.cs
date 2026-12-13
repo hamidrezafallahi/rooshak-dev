@@ -1,0 +1,252 @@
+using Api.AgentInterface;
+using Api.Security;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.IdentityModel.Tokens;
+using ModelContextProtocol.Client;
+using Npgsql;
+using OpenIddict.Abstractions;
+using System.IdentityModel.Tokens.Jwt;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Xunit;
+
+namespace Application.Tests;
+
+public sealed class ServiceIdentityTests
+{
+    private static WebApplicationBuilder Builder(string environment = "Development")
+    {
+        var b = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = environment });
+        b.WebHost.UseTestServer();
+        b.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["ServiceIdentity:Enabled"] = "true",
+            ["ServiceIdentity:Issuer"] = "https://localhost/api/service-identity/",
+            ["AgentInterface:ServiceEnabled"] = "true",
+            ["ConnectionStrings:ServiceIdentity"] = "Host=127.0.0.1;Database=rooshak_identity_ci;Username=fixture;Password=fixture"
+        });
+        return b;
+    }
+
+    [Fact]
+    public void Identity_and_service_are_disabled_by_default()
+    {
+        var b = Builder();
+        b.Configuration["ServiceIdentity:Enabled"] = "false";
+        b.Configuration["AgentInterface:ServiceEnabled"] = "false";
+        Assert.False(b.Services.AddServiceIdentity(b.Configuration, b.Environment));
+        Assert.False(AgentInterfaceHosting.AddPilot(b.Services, b.Configuration, b.Environment));
+        b.Configuration["AgentInterface:ServiceEnabled"] = "true";
+        Assert.Throws<InvalidOperationException>(() => b.Services.AddServiceIdentity(b.Configuration, b.Environment));
+    }
+
+    [Fact]
+    public void Production_and_shared_database_and_invalid_issuer_are_rejected()
+    {
+        var prod = Builder("Production");
+        Assert.Throws<InvalidOperationException>(() => prod.Services.AddServiceIdentity(prod.Configuration, prod.Environment));
+        var b = Builder();
+        b.Configuration["ConnectionStrings:DefaultConnection"] = b.Configuration["ConnectionStrings:ServiceIdentity"];
+        Assert.Throws<InvalidOperationException>(() => b.Services.AddServiceIdentity(b.Configuration, b.Environment));
+        b.Configuration["ConnectionStrings:DefaultConnection"] = null;
+        b.Configuration["ServiceIdentity:Issuer"] = "http://localhost/api/service-identity/";
+        Assert.Throws<InvalidOperationException>(() => b.Services.AddServiceIdentity(b.Configuration, b.Environment));
+    }
+
+    [Fact]
+    public void Descriptor_requires_explicit_scope_resource_and_confidential_client()
+    {
+        const string resource = "https://localhost/mcp/service";
+        var secret = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        var descriptor = ServiceClientProvisioning.CreateDescriptor("studio-fixture", secret, [ServiceIdentityPolicies.ReadScope], resource);
+        Assert.Contains(OpenIddictConstants.Permissions.Prefixes.Resource + resource, descriptor.Permissions);
+        Assert.Equal(OpenIddictConstants.ClientTypes.Confidential, descriptor.ClientType);
+        Assert.Throws<InvalidOperationException>(() => ServiceClientProvisioning.CreateDescriptor("studio-fixture", secret, ["articles.delete"], resource));
+        Assert.Throws<InvalidOperationException>(() => ServiceClientProvisioning.CreateDescriptor("studio-fixture", secret, [ServiceIdentityPolicies.ReadScope], "https://localhost/mcp/customer"));
+        Assert.Throws<InvalidOperationException>(() => ServiceClientProvisioning.CreateDescriptor("customer-fixture", secret, [ServiceIdentityPolicies.ReadScope], resource));
+    }
+
+    [Fact]
+    public async Task Actual_oauth_sdk_and_revocation_on_disposable_postgres()
+    {
+        // Mandatory in the dedicated CI; no silently skipped integration test.
+        var connection = Environment.GetEnvironmentVariable("ROOSHAK_IDENTITY_TEST_CONNECTION")
+            ?? throw new InvalidOperationException("Run the isolated identity workflow with its disposable database.");
+        var parsed = new NpgsqlConnectionStringBuilder(connection);
+        Assert.Contains(parsed.Host, new[] { "127.0.0.1", "localhost" });
+        Assert.Equal("rooshak_identity_ci", parsed.Database);
+        var b = Builder();
+        b.Configuration["ConnectionStrings:ServiceIdentity"] = connection;
+        b.Configuration["AgentInterface:Enabled"] = "true";
+        b.Configuration["AgentInterface:PublicOrigin"] = "https://localhost/";
+        var id = "studio-" + Guid.NewGuid().ToString("N");
+        b.Configuration["ServiceIdentity:WorkloadMcpClients:" + id] = "true";
+        var secret = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        const string resource = "https://localhost/mcp/service";
+        var key = new SymmetricSecurityKey(RandomNumberGenerator.GetBytes(64));
+        b.Services.AddAuthentication("Bearer").AddJwtBearer(o =>
+        {
+            o.TokenValidationParameters = new TokenValidationParameters
+            {
+                ValidateIssuer = true, ValidIssuer = "human-test", ValidateAudience = true, ValidAudience = "human-test",
+                ValidateIssuerSigningKey = true, IssuerSigningKey = key, ValidateLifetime = true
+            };
+        });
+        Assert.True(b.Services.AddServiceIdentity(b.Configuration, b.Environment));
+        Assert.True(AgentInterfaceHosting.AddPilot(b.Services, b.Configuration, b.Environment));
+        await using var app = b.Build();
+        AgentInterfaceHosting.UseTransportGuard(app);
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.MapServiceIdentityEndpoints();
+        AgentInterfaceHosting.MapPilot(app);
+        app.MapGet("/human-admin", () => "human-only").RequireAuthorization(new AuthorizeAttribute { Roles = "Admin" });
+        app.MapGet("/draft-probe", () => "draft-only").RequireAuthorization(ServiceIdentityPolicies.DraftPolicy);
+        await app.StartAsync();
+        await using (var scope = app.Services.CreateAsyncScope())
+        {
+            var manager = scope.ServiceProvider.GetRequiredService<IOpenIddictApplicationManager>();
+            await manager.CreateAsync(ServiceClientProvisioning.CreateDescriptor(id, secret, [ServiceIdentityPolicies.ReadScope], resource));
+        }
+        using var http = app.GetTestClient();
+        http.BaseAddress = new Uri("https://localhost/");
+        async Task<HttpResponseMessage> Exchange(string credential, string? target, string? scope = ServiceIdentityPolicies.ReadScope)
+        {
+            var fields = new Dictionary<string, string> { ["grant_type"] = "client_credentials", ["client_id"] = id, ["client_secret"] = credential };
+            if (target is not null) fields["resource"] = target;
+            if (scope is not null) fields["scope"] = scope;
+            return await http.PostAsync(ServiceIdentityHosting.TokenPath, new FormUrlEncodedContent(fields));
+        }
+        async Task<string> Token(string credential)
+        {
+            using var response = await Exchange(credential, resource);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            Assert.False(body.RootElement.TryGetProperty("refresh_token", out _));
+            Assert.InRange(body.RootElement.GetProperty("expires_in").GetInt64(), 1L, 300L);
+            var token = body.RootElement.GetProperty("access_token").GetString();
+            Assert.False(string.IsNullOrWhiteSpace(token));
+            return token!;
+        }
+        async Task<HttpResponseMessage> Raw(string path, string? token)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, path);
+            request.Headers.Accept.ParseAdd("application/json, text/event-stream");
+            request.Headers.Add("MCP-Protocol-Version", "2025-11-25");
+            if (token is not null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            request.Content = new StringContent("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}", Encoding.UTF8, "application/json");
+            return await http.SendAsync(request);
+        }
+        async Task<HttpResponseMessage> Get(string path, string token)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, path);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            return await http.SendAsync(request);
+        }
+        using var metadata = await http.GetAsync(ServiceIdentityHosting.MetadataPath);
+        Assert.Equal(HttpStatusCode.OK, metadata.StatusCode);
+        using var meta = JsonDocument.Parse(await metadata.Content.ReadAsStringAsync());
+        Assert.Equal(resource, meta.RootElement.GetProperty("resource").GetString());
+        using var issuer = await http.GetAsync("/.well-known/oauth-authorization-server/api/service-identity/");
+        Assert.Equal(HttpStatusCode.OK, issuer.StatusCode);
+        using var issuerBody = JsonDocument.Parse(await issuer.Content.ReadAsStringAsync());
+        Assert.Equal("https://localhost/api/service-identity/token", issuerBody.RootElement.GetProperty("token_endpoint").GetString());
+        using var noToken = await Raw(ServiceIdentityHosting.McpPath, null);
+        Assert.Equal(HttpStatusCode.Unauthorized, noToken.StatusCode);
+        Assert.Contains("resource_metadata", string.Join(",", noToken.Headers.WwwAuthenticate));
+        using var noResource = await Exchange(secret, null);
+        Assert.Equal(HttpStatusCode.BadRequest, noResource.StatusCode);
+        using (var deniedBody = JsonDocument.Parse(await noResource.Content.ReadAsStringAsync()))
+        {
+            Assert.Equal("invalid_target", deniedBody.RootElement.GetProperty("error").GetString());
+            Assert.False(deniedBody.RootElement.TryGetProperty("access_token", out _));
+        }
+        using var wrongResource = await Exchange(secret, "https://localhost/mcp/customer");
+        Assert.False(wrongResource.IsSuccessStatusCode);
+        using var emptyResource = await Exchange(secret, "");
+        Assert.False(emptyResource.IsSuccessStatusCode);
+        // Repeated indicators must not be normalized into a single accepted target.
+        using var repeatedResource = await http.PostAsync(ServiceIdentityHosting.TokenPath,
+            new FormUrlEncodedContent(new KeyValuePair<string, string>[]
+            {
+                new("grant_type", "client_credentials"), new("client_id", id),
+                new("client_secret", secret), new("scope", ServiceIdentityPolicies.ReadScope),
+                new("resource", resource), new("resource", resource)
+            }));
+        Assert.False(repeatedResource.IsSuccessStatusCode);
+        using var wrongSecret = await Exchange("wrong", resource);
+        Assert.False(wrongSecret.IsSuccessStatusCode);
+        using var noScope = await Exchange(secret, resource, null);
+        Assert.False(noScope.IsSuccessStatusCode);
+        using var wrongScope = await Exchange(secret, resource, ServiceIdentityPolicies.PublishScope);
+        Assert.False(wrongScope.IsSuccessStatusCode);
+        var token = await Token(secret);
+        using var humanDenied = await Get("/human-admin", token);
+        Assert.Equal(HttpStatusCode.Unauthorized, humanDenied.StatusCode);
+        using var draftDenied = await Get("/draft-probe", token);
+        Assert.Equal(HttpStatusCode.Forbidden, draftDenied.StatusCode);
+        var human = new JwtSecurityTokenHandler().WriteToken(new JwtSecurityToken("human-test", "human-test",
+            [new Claim(ClaimTypes.Role, "Admin")], expires: DateTime.UtcNow.AddMinutes(2),
+            signingCredentials: new SigningCredentials(key, SecurityAlgorithms.HmacSha256)));
+        using var humanService = await Raw(ServiceIdentityHosting.McpPath, human);
+        Assert.Equal(HttpStatusCode.Unauthorized, humanService.StatusCode);
+        using var publicHttp = app.GetTestClient();
+        // Public SDK discovery needs service dependencies for typed tool schemas, even when not invoked.
+        // The existing McpFoundationTests exercises all fourteen with real repositories.
+        using var serviceHttp = app.GetTestClient();
+        serviceHttp.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await using var client = await McpClient.CreateAsync(new HttpClientTransport(new() { Endpoint = new Uri(resource), Name = "rooshak-identity-ci" }, serviceHttp), cancellationToken: timeout.Token);
+        Assert.Equal("service_identity_health", Assert.Single(await client.ListToolsAsync(cancellationToken: timeout.Token)).Name);
+        var health = await client.CallToolAsync("service_identity_health", new Dictionary<string, object?>(), cancellationToken: timeout.Token);
+        Assert.NotEqual(true, health.IsError);
+        Assert.Contains(id, JsonSerializer.Serialize(health));
+        using var customerAbsent = await Raw("/mcp/customer", token);
+        Assert.Equal(HttpStatusCode.NotFound, customerAbsent.StatusCode);
+        b.Configuration["ServiceIdentity:WorkloadMcpClients:" + id] = "false";
+        using var removedMarker = await Raw(ServiceIdentityHosting.McpPath, token);
+        Assert.Equal(HttpStatusCode.Forbidden, removedMarker.StatusCode);
+        b.Configuration["ServiceIdentity:WorkloadMcpClients:" + id] = "true";
+        var newSecret = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        await using (var scope = app.Services.CreateAsyncScope())
+        {
+            var manager = scope.ServiceProvider.GetRequiredService<IOpenIddictApplicationManager>();
+            var tokens = scope.ServiceProvider.GetRequiredService<IOpenIddictTokenManager>();
+            var existing = (await manager.FindByClientIdAsync(id))!;
+            await manager.UpdateAsync(existing, newSecret);
+            await tokens.RevokeByApplicationIdAsync((await manager.GetIdAsync(existing))!);
+        }
+        using var oldSecret = await Exchange(secret, resource);
+        Assert.False(oldSecret.IsSuccessStatusCode);
+        using var oldToken = await Raw(ServiceIdentityHosting.McpPath, token);
+        Assert.Equal(HttpStatusCode.Unauthorized, oldToken.StatusCode);
+        var rotated = await Token(newSecret);
+        await using (var scope = app.Services.CreateAsyncScope())
+        {
+            var manager = scope.ServiceProvider.GetRequiredService<IOpenIddictApplicationManager>();
+            var tokens = scope.ServiceProvider.GetRequiredService<IOpenIddictTokenManager>();
+            var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["ServiceIdentity:Provision:ClientId"] = id
+            }).Build();
+            await ServiceClientProvisioning.RunAsync("revoke", config, manager, tokens,
+                scope.ServiceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("identity-ci"));
+        }
+        using var revokedExchange = await Exchange(newSecret, resource);
+        Assert.False(revokedExchange.IsSuccessStatusCode);
+        using var revokedToken = await Raw(ServiceIdentityHosting.McpPath, rotated);
+        Assert.Equal(HttpStatusCode.Unauthorized, revokedToken.StatusCode);
+    }
+}

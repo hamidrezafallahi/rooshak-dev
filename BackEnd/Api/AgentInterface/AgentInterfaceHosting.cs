@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using Api.Security;
 using Microsoft.AspNetCore.Http.Features;
 using ModelContextProtocol.AspNetCore;
 using ModelContextProtocol.Server;
@@ -13,17 +14,25 @@ public static class AgentInterfaceHosting
 
     public static bool AddPilot(IServiceCollection services, IConfiguration config, IWebHostEnvironment env)
     {
-        if (!config.GetValue<bool>("AgentInterface:Enabled")) return false;
+        var publicEnabled = config.GetValue<bool>("AgentInterface:Enabled");
+        var serviceEnabled = config.GetValue<bool>("AgentInterface:ServiceEnabled");
+        if (config.GetValue<bool>("AgentInterface:CustomerEnabled"))
+            throw new InvalidOperationException("Customer MCP is not implemented yet.");
+        if (!publicEnabled && !serviceEnabled) return false;
         if (!env.IsDevelopment() && !env.IsStaging())
             throw new InvalidOperationException("MCP pilot is restricted to Development or Staging.");
-        _ = ExpectedOrigin(config);
+        if (publicEnabled) _ = ExpectedOrigin(config);
+        if (serviceEnabled && !config.GetValue<bool>("ServiceIdentity:Enabled"))
+            throw new InvalidOperationException("Workload MCP requires service identity.");
+        if (serviceEnabled) _ = ServiceIdentityHosting.Resource(config);
+        services.AddHttpContextAccessor();
         services.AddMcpServer().WithHttpTransport(options =>
         {
             options.SessionMode = HttpServerSessionMode.Stateless;
             options.ConfigureSessionOptions = (http, session, ct) =>
             {
                 var tools = new McpServerPrimitiveCollection<McpServerTool>();
-                if (http.Request.Path.Value == Path)
+                if (publicEnabled && http.Request.Path.Value == Path)
                 {
                     tools.Add(McpServerTool.Create(typeof(FoundationTools).GetMethod(nameof(FoundationTools.GetStoreInfo))!,
                         target: null, options: new() { Services = http.RequestServices }));
@@ -54,6 +63,9 @@ public static class AgentInterfaceHosting
                     tools.Add(McpServerTool.Create(typeof(PublicDiscoveryTools).GetMethod(nameof(PublicDiscoveryTools.GetPageMetadata))!,
                         target: null, options: new() { Services = http.RequestServices }));
                 }
+                else if (serviceEnabled && http.Request.Path.Value == ServiceIdentityHosting.McpPath)
+                    tools.Add(McpServerTool.Create(typeof(ServiceIdentityTool).GetMethod(nameof(ServiceIdentityTool.Health))!,
+                        target: null, options: new() { Services = http.RequestServices }));
                 session.ToolCollection = tools;
                 return Task.CompletedTask;
             };
@@ -72,14 +84,17 @@ public static class AgentInterfaceHosting
 
     public static void UseTransportGuard(WebApplication app)
     {
-        var expected = ExpectedOrigin(app.Configuration);
+        var publicOrigin = app.Configuration.GetValue<bool>("AgentInterface:Enabled") ? ExpectedOrigin(app.Configuration) : null;
+        var serviceOrigin = app.Configuration.GetValue<bool>("AgentInterface:ServiceEnabled") ? new Uri(ServiceIdentityHosting.Resource(app.Configuration)) : null;
         app.Use(async (http, next) =>
         {
-            if (http.Request.Path.StartsWithSegments(Path))
+            var service = http.Request.Path.Value is ServiceIdentityHosting.McpPath or ServiceIdentityHosting.MetadataPath;
+            if (http.Request.Path.StartsWithSegments(Path) || service)
             {
                 http.Response.Headers.CacheControl = "no-store";
                 http.Response.Headers["X-Request-Id"] = http.TraceIdentifier;
-                if (http.Request.Path.Value != Path)
+                var expected = service ? serviceOrigin : publicOrigin;
+                if (expected is null || (!service && http.Request.Path.Value != Path))
                 { http.Response.StatusCode = 404; return; }
                 if (!http.Request.IsHttps ||
                     !string.Equals(http.Request.Host.Host, expected.Host, StringComparison.OrdinalIgnoreCase) ||
@@ -90,6 +105,13 @@ public static class AgentInterfaceHosting
                 if (size is { IsReadOnly: false }) size.MaxRequestBodySize = MaxBodyBytes;
                 if (http.Request.ContentLength > MaxBodyBytes)
                 { http.Response.StatusCode = 413; return; }
+                if (http.Request.Path.Value == ServiceIdentityHosting.McpPath)
+                    http.Response.OnStarting(() =>
+                    {
+                        if (http.Response.StatusCode == 401)
+                            http.Response.Headers.Append("WWW-Authenticate", $"Bearer resource_metadata=\"{expected.GetLeftPart(UriPartial.Authority)}{ServiceIdentityHosting.MetadataPath}\"");
+                        return Task.CompletedTask;
+                    });
                 var original = http.RequestAborted;
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(original);
                 deadline.CancelAfter(TimeSpan.FromSeconds(15));
@@ -103,7 +125,7 @@ public static class AgentInterfaceHosting
                 finally
                 {
                     http.RequestAborted = original;
-                    app.Logger.LogInformation("MCP public request {TraceId} completed with {StatusCode}",
+                    app.Logger.LogInformation("MCP request {TraceId} completed with {StatusCode}",
                         http.TraceIdentifier, http.Response.StatusCode);
                 }
                 return;
@@ -112,7 +134,21 @@ public static class AgentInterfaceHosting
         });
     }
 
-    public static void MapPilot(WebApplication app) => app.MapMcp(Path).AllowAnonymous();
+    public static void MapPilot(WebApplication app)
+    {
+        if (app.Configuration.GetValue<bool>("AgentInterface:Enabled")) app.MapMcp(Path).AllowAnonymous();
+        if (app.Configuration.GetValue<bool>("AgentInterface:ServiceEnabled"))
+        {
+            app.MapMcp(ServiceIdentityHosting.McpPath).RequireAuthorization(ServiceIdentityPolicies.ReadPolicy);
+            app.MapGet(ServiceIdentityHosting.MetadataPath, () => Results.Json(new
+            {
+                resource = ServiceIdentityHosting.Resource(app.Configuration),
+                authorization_servers = new[] { app.Configuration["ServiceIdentity:Issuer"] },
+                scopes_supported = ServiceIdentityPolicies.Scopes,
+                bearer_methods_supported = new[] { "header" }
+            })).AllowAnonymous();
+        }
+    }
 }
 
 public sealed record StoreInfo(string Site, string Capability, bool BusinessToolsEnabled);

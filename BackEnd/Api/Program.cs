@@ -17,9 +17,18 @@ namespace Api;
 
 public class Program
 {
-    public static void Main(string[] args)
+    public static async Task Main(string[] args)
     {
         var builder = WebApplication.CreateBuilder(args);
+        // Provisioning is an operator-only process; never initialize the shop or Hangfire.
+        if (builder.Configuration["rooshak-service-client"] is string operation)
+        {
+            if (!builder.Services.AddServiceIdentity(builder.Configuration, builder.Environment))
+                throw new InvalidOperationException("Service identity is disabled.");
+            await using var operatorApp = builder.Build();
+            await ServiceIdentityHosting.RunProvisioningAsync(operatorApp, operation);
+            return;
+        }
 
         builder.Services.AddControllers(options =>
             {
@@ -194,6 +203,7 @@ public class Program
             });
         });
 
+        var identityEnabled = builder.Services.AddServiceIdentity(builder.Configuration, builder.Environment);
         var mcpEnabled = global::Api.AgentInterface.AgentInterfaceHosting.AddPilot(builder.Services, builder.Configuration, builder.Environment);
         var app = builder.Build();
         app.UseForwardedHeaders();
@@ -245,9 +255,10 @@ public class Program
         {
             // Hangfire dashboard unavailable if database not configured
         }
+        if (identityEnabled) app.MapServiceIdentityEndpoints();
         if (mcpEnabled) global::Api.AgentInterface.AgentInterfaceHosting.MapPilot(app);
         app.MapHealthChecks("/health");
         app.MapControllers();
-        app.Run();
+        await app.RunAsync();
     }
 }
