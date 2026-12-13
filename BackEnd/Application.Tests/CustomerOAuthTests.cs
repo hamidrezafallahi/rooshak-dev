@@ -367,6 +367,23 @@ public sealed class CustomerOAuthTests
         var all = await fullMcp.ListToolsAsync();
         Assert.Equal(new[] { "customer_health", "get_my_address", "get_my_order", "get_my_order_status", "get_my_profile", "list_my_addresses", "list_my_orders" }, all.Select(t => t.Name).Order().ToArray());
         Assert.All(all, t => Assert.True(t.ProtocolTool.Annotations?.ReadOnlyHint == true));
+        // Fresh transport after a broader token: tool discovery must follow the
+        // current narrower grant, never a cached inventory from another connection.
+        using (var reconnectedHttp = app.GetTestClient())
+        {
+            reconnectedHttp.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            await using var reconnected = await McpClient.CreateAsync(new HttpClientTransport(
+                new() { Endpoint = new Uri(Resource), Name = "customer-reconnect" }, reconnectedHttp));
+            Assert.Equal(new[] { "customer_health", "get_my_profile" },
+                (await reconnected.ListToolsAsync()).Select(t => t.Name).Order().ToArray());
+        }
+        using (var adminDenied = await Raw(CustomerOAuth.McpPath, fullToken, "tools/call",
+            ",\"params\":{\"name\":\"get_admin_order_summary\",\"arguments\":{}}"))
+        {
+            var body = await adminDenied.Content.ReadAsStringAsync();
+            Assert.True(!adminDenied.IsSuccessStatusCode || body.Contains("error", StringComparison.OrdinalIgnoreCase));
+            Assert.DoesNotContain("admin-read-mcp-v1", body);
+        }
         foreach (var t in all)
         {
             var schema = t.ProtocolTool.InputSchema.GetRawText();

@@ -1,0 +1,125 @@
+name: MCP release candidate (no push)
+on:
+  pull_request:
+    branches: [master]
+    paths:
+      - 'BackEnd/Api/**'
+      - 'BackEnd/Application/**'
+      - 'BackEnd/Domain/**'
+      - 'BackEnd/Infrastructure/**'
+      - 'BackEnd/Dockerfile.prod'
+      - 'BackEnd/.dockerignore'
+      - 'FrontEnd/**'
+      - 'docker-compose.dev.yml'
+      - '.env.example'
+      - '.github/workflows/mcp-release-candidate.yml'
+permissions:
+  contents: read
+jobs:
+  candidate:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Build actual production Dockerfiles locally (no registry push)
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          docker build --file BackEnd/Dockerfile.prod --tag rooshak-api:release-ci BackEnd
+          docker build --file FrontEnd/Dockerfile.prod --tag rooshak-web:release-ci \
+            --build-arg NEXT_PUBLIC_SITE_URL=https://rooshak.example.invalid \
+            --build-arg NEXT_PUBLIC_SITE_NAME=Rooshak \
+            --build-arg INTERNAL_SERVER_SIDE_API_URL=http://backend:8080 FrontEnd
+          test "$(docker image inspect --format '{{.Config.User}}' rooshak-api:release-ci)" = app
+          test "$(docker image inspect --format '{{.Config.User}}' rooshak-web:release-ci)" = nextjs
+      - name: Start isolated disposable PostgreSQL and ordinary production candidate
+        run: |
+          set -euo pipefail
+          docker network create --internal rooshak-release-ci
+          docker run -d --name rooshak-release-db --network rooshak-release-ci --network-alias postgres \
+            -e POSTGRES_DB=rooshak_release_ci -e POSTGRES_USER=release_ci \
+            -e POSTGRES_PASSWORD=disposable-release-ci postgres:16-alpine
+          for i in $(seq 1 60); do
+            if docker exec rooshak-release-db pg_isready -U release_ci -d rooshak_release_ci >/dev/null 2>&1; then break; fi
+            sleep 2
+          done
+          docker exec rooshak-release-db pg_isready -U release_ci -d rooshak_release_ci
+          docker run -d --name rooshak-release-api --network rooshak-release-ci --network-alias backend \
+            -e ASPNETCORE_ENVIRONMENT=Production \
+            -e 'ConnectionStrings__DefaultConnection=Host=postgres;Database=rooshak_release_ci;Username=release_ci;Password=disposable-release-ci;Timeout=3;Command Timeout=4' \
+            -e Jwt__Key=disposable-release-fixture-signing-key-not-for-production-123456789 \
+            -e Jwt__Issuer=release-ci -e Jwt__Audience=release-ci \
+            -e Seed__AdminPassword= -e ContentAutomation__ServiceAccountPassword= \
+            -e ServiceIdentity__Enabled=false -e AgentInterface__Enabled=false \
+            -e AgentInterface__ServiceEnabled=false -e AgentInterface__CustomerEnabled=false \
+            -e AgentInterface__CartWritesEnabled=false -e AgentInterface__CheckoutApprovalsEnabled=false \
+            -e AgentInterface__CheckoutCommitEnabled=false -e AgentInterface__CheckoutReservationExpiryEnabled=false \
+            -e AgentInterface__ManagedPaymentStartEnabled=false -e AgentInterface__ManagedPaymentReconciliationEnabled=false \
+            -e ContentIntegration__Enabled=false -e ContentIntegration__PublishEnabled=false \
+            -e ContentIntegration__DelegatedApprovalEnabled=false -e SeoMcp__Enabled=false -e AdminMcp__Enabled=false \
+            rooshak-api:release-ci
+          for i in $(seq 1 90); do
+            if docker exec rooshak-release-api curl -fsS --max-time 10 http://127.0.0.1:8080/health/ready >/dev/null 2>&1; then break; fi
+            if [ "$(docker inspect --format '{{.State.Running}}' rooshak-release-api)" != true ]; then exit 1; fi
+            sleep 2
+          done
+          docker exec rooshak-release-api curl -fsS --max-time 10 http://127.0.0.1:8080/health/ready
+          docker exec rooshak-release-db psql -X -v ON_ERROR_STOP=1 -U release_ci -d rooshak_release_ci -Atc \
+            'SELECT "MigrationId" FROM public."__EFMigrationsHistory" ORDER BY "MigrationId";' > migration-history.txt
+          for migration in 20261213070000_CustomerCheckoutOperations 20261213080000_ManagedCheckoutPayment 20261213090000_ArticleIntegrationLedger; do
+            grep -Fx "$migration" migration-history.txt
+          done
+          test "$(docker exec rooshak-release-db psql -X -v ON_ERROR_STOP=1 -U release_ci -d rooshak_release_ci -Atc 'SELECT count(*) FROM public."ArticleIntegrationLinks";')" = 0
+          test "$(docker exec rooshak-release-db psql -X -v ON_ERROR_STOP=1 -U release_ci -d rooshak_release_ci -Atc 'SELECT count(*) FROM public."CheckoutOperations";')" = 0
+          docker exec rooshak-release-api curl -fsS --max-time 10 http://127.0.0.1:8080/api/Blogs/getslugs >/dev/null
+          for route in /mcp /mcp/service /mcp/customer /.well-known/oauth-protected-resource/mcp/service /api/service-identity/token; do
+            code="$(docker exec rooshak-release-api curl --silent --max-time 10 -o /dev/null -w '%{http_code}' "http://127.0.0.1:8080$route")"
+            test "$code" = 404
+          done
+      - name: Start actual frontend image, then test database-unavailable readiness
+        run: |
+          set -euo pipefail
+          docker run -d --name rooshak-release-web --network rooshak-release-ci \
+            -e INTERNAL_SERVER_SIDE_API_URL=http://backend:8080 \
+            -e NEXT_PUBLIC_SITE_URL=https://rooshak.example.invalid \
+            rooshak-web:release-ci
+          for i in $(seq 1 60); do
+            if docker exec rooshak-release-web wget -q -O /dev/null http://127.0.0.1:3000/health; then break; fi
+            sleep 2
+          done
+          docker exec rooshak-release-web wget -q -O - http://127.0.0.1:3000/health
+          docker stop rooshak-release-db
+          docker exec rooshak-release-api curl -fsS --max-time 10 http://127.0.0.1:8080/health
+          code="$(docker exec rooshak-release-api curl --silent --max-time 15 -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/health/ready)"
+          test "$code" = 503
+          echo 'Candidate evidence: actual backend and frontend images started, shop migrations applied, legacy public read passed, MCP disabled, database outage returns readiness 503.'
+      - name: Verify production activation fails closed
+        run: |
+          set -euo pipefail
+          docker run -d --name rooshak-release-rejected --network rooshak-release-ci \
+            -e ASPNETCORE_ENVIRONMENT=Production \
+            -e Jwt__Key=disposable-release-fixture-signing-key-not-for-production-123456789 \
+            -e AgentInterface__Enabled=true -e AgentInterface__PublicOrigin=https://rooshak.example.invalid/ \
+            rooshak-api:release-ci
+          for i in $(seq 1 30); do
+            if [ "$(docker inspect --format '{{.State.Running}}' rooshak-release-rejected)" = false ]; then break; fi
+            sleep 1
+          done
+          test "$(docker inspect --format '{{.State.Running}}' rooshak-release-rejected)" = false
+          test "$(docker inspect --format '{{.State.ExitCode}}' rooshak-release-rejected)" != 0
+          docker logs rooshak-release-rejected 2>&1 | grep -F 'MCP pilot is restricted to Development or Staging.'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rooshak-release-migration-history
+          path: migration-history.txt
+          if-no-files-found: warn
+      - name: Clean disposable candidate containers
+        if: always()
+        run: |
+          docker rm -fv rooshak-release-web rooshak-release-api rooshak-release-db rooshak-release-rejected 2>/dev/null || true
+          docker network rm rooshak-release-ci 2>/dev/null || true

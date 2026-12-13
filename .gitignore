@@ -77,3 +77,7 @@ secrets.txt
 credentials.json
 serviceAccountKey.json
 *.pem
+
+# Local independent MCP wire-client cache
+**/__pycache__/
+*.pyc

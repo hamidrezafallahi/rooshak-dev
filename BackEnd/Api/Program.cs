@@ -1,4 +1,6 @@
 ﻿using Api.Errors;
+using Api.Health;
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Api.Security;
 using Application.DataTransfer.Excel;
 using Common;
@@ -78,7 +80,8 @@ public class Program
         });
         builder.Services.AddInfrastructure(builder.Configuration);
         builder.Services.AddExcelDataTransfer();
-        builder.Services.AddHealthChecks();
+        builder.Services.AddHealthChecks()
+            .AddCheck<DatabaseReadinessCheck>("database-schema", tags: ["ready"], timeout: TimeSpan.FromSeconds(8));
         builder.Services.Configure<ForwardedHeadersOptions>(options =>
         {
             options.ForwardedHeaders =
@@ -259,7 +262,12 @@ public class Program
         }
         if (identityEnabled) app.MapServiceIdentityEndpoints();
         if (mcpEnabled) global::Api.AgentInterface.AgentInterfaceHosting.MapPilot(app);
-        app.MapHealthChecks("/health");
+        // Liveness deliberately stays independent of database availability.
+        app.MapHealthChecks("/health", new HealthCheckOptions { Predicate = _ => false });
+        app.MapHealthChecks("/health/ready", new HealthCheckOptions
+        {
+            Predicate = check => check.Tags.Contains("ready")
+        });
         app.MapControllers();
         await app.RunAsync();
     }
