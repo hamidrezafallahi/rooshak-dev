@@ -22,6 +22,8 @@ using MediatR;
 using Microsoft.EntityFrameworkCore;
 using OnlineShop.Infrastructure.Persistence;
 using OnlineShop.Infrastructure.Repositories;
+using OnlineShop.Infrastructure.Persistence.Repositories;
+using Infrastructure.Repository;
 using OnlineShop.Domain.ValueObjects;
 using System.Security.Claims;
 using System.Security.Cryptography;
@@ -102,6 +104,20 @@ public sealed class CustomerOAuthTests
         builder.Services.AddScoped<IUserAddressRepository, UserAddressRepository>();
         builder.Services.AddScoped<IOrderRepository, OrderRepository>();
         builder.Services.AddScoped<IOrderItemRepository, OrderItemRepository>();
+        // Register actual cart/approval services for SDK tool schema and denied HTTP endpoint tests.
+        // No relational operation is invoked in this InMemory identity fixture.
+        builder.Services.AddScoped<ICartRepository, CartRepository>();
+        builder.Services.AddScoped<ICartItemRepository, CartItemRepository>();
+        builder.Services.AddScoped<IProductOfferRepository, ProductOfferRepository>();
+        builder.Services.AddScoped<IDiscountCodeRepository, DiscountCodeRepository>();
+        builder.Services.AddScoped<IShippingMethodRepository, ShippingMethodRepository>();
+        builder.Services.AddScoped<IPaymentMethodRepository, PaymentMethodRepository>();
+        builder.Services.AddScoped<ICheckoutOperationRepository, CheckoutOperationRepository>();
+        builder.Services.AddScoped<ICustomerCartTransaction, CustomerCartTransaction>();
+        builder.Services.AddScoped<CustomerCartHandler>();
+        builder.Services.AddScoped<CustomerCheckoutHandler>();
+        builder.Services.AddScoped<CustomerOrderCreation>();
+        builder.Services.AddScoped<CustomerCheckoutApproval>();
         builder.Services.AddMediatR(o =>
         {
             o.TypeEvaluator = type => type == typeof(CustomerReadHandler);
@@ -182,7 +198,7 @@ public sealed class CustomerOAuthTests
             orderId = order.Id; otherOrderId = foreignOrder.Id; deletedOrderId = removedOrder.Id;
             var applications = scope.ServiceProvider.GetRequiredService<IOpenIddictApplicationManager>();
             await applications.CreateAsync(CustomerOAuth.CreateDescriptor(clientId, Redirect, [Scope, "customer.addresses.read", "customer.orders.read"], Resource));
-            await applications.CreateAsync(CustomerOAuth.CreateDescriptor(otherClient, Redirect, [Scope, "customer.addresses.read", "customer.orders.read", "customer.cart.read", "customer.cart.write", "customer.checkout.read"], Resource));
+            await applications.CreateAsync(CustomerOAuth.CreateDescriptor(otherClient, Redirect, [Scope, "customer.addresses.read", "customer.orders.read", "customer.cart.read", "customer.cart.write", "customer.checkout.read", "customer.checkout.write"], Resource));
             await applications.CreateAsync(ServiceClientProvisioning.CreateDescriptor(machine, machineSecret, [ServiceIdentityPolicies.ReadScope], WorkloadResource));
         }
         using var http = app.GetTestClient();
@@ -452,6 +468,42 @@ public sealed class CustomerOAuthTests
         using var ungrantedQuote = await Raw(CustomerOAuth.McpPath, cartReadToken, "tools/call",
             ",\"params\":{\"name\":\"preview_checkout\",\"arguments\":{}}");
         Assert.DoesNotContain("quoteRevision", await ungrantedQuote.Content.ReadAsStringAsync(), StringComparison.OrdinalIgnoreCase);
+
+        // Preparing an order is separately consented and default-off; no MCP confirm tool.
+        var approvalToken = await Token(await Code(otherClient, "customer.checkout.read customer.checkout.write customer.cart.read customer.addresses.read", otherHuman), otherClient);
+        var approvalReadTools = new[] { "customer_health", "get_my_address", "get_my_cart", "list_checkout_payment_methods", "list_my_addresses", "preview_cart_total", "preview_checkout", "validate_cart", "validate_discount_code" };
+        Assert.Equal(approvalReadTools, await CartTools(approvalToken));
+        const string approvalSecret = "synthetic-storefront-approval-secret-for-tests-only";
+        app.Configuration["CustomerCheckout:ApprovalSecret"] = approvalSecret;
+        app.Configuration["AgentInterface:CheckoutApprovalsEnabled"] = "true";
+        Assert.Equal(approvalReadTools, await CartTools(checkoutFull));
+        Assert.Equal(new[] { "create_checkout_session", "customer_health", "get_checkout_receipt", "get_my_address", "get_my_cart", "list_checkout_payment_methods", "list_my_addresses", "preview_cart_total", "preview_checkout", "validate_cart", "validate_discount_code" }, await CartTools(approvalToken));
+        var syntheticOperation = Guid.NewGuid();
+        var decisionPath = "/api/customer-oauth/checkout/" + syntheticOperation.ToString("D");
+        var revision = new string('a', 64);
+        var expires = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 30;
+        var signature = CustomerCheckoutApprovalEndpoints.Sign(approvalSecret, otherHuman, syntheticOperation, revision, "approve", expires, Resource);
+        async Task<HttpResponseMessage> DecisionRequest(string bearer, string decision, string sig, long expiry)
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Post, decisionPath);
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
+            req.Content = new FormUrlEncodedContent(new Dictionary<string, string>
+            {
+                ["revision"] = revision, ["decision"] = decision, ["expires"] = expiry.ToString(System.Globalization.CultureInfo.InvariantCulture), ["signature"] = sig
+            });
+            return await http.SendAsync(req);
+        }
+        using var agentDecision = await DecisionRequest(approvalToken, "approve", signature, expires);
+        Assert.False(agentDecision.IsSuccessStatusCode);
+        using var unsignedDecision = await DecisionRequest(otherHuman, "approve", new string('0',64), expires);
+        Assert.Equal(HttpStatusCode.Forbidden, unsignedDecision.StatusCode);
+        using var changedDecision = await DecisionRequest(otherHuman, "deny", signature, expires);
+        Assert.Equal(HttpStatusCode.Forbidden, changedDecision.StatusCode);
+        using var otherSession = await DecisionRequest(human, "approve", signature, expires);
+        Assert.Equal(HttpStatusCode.Forbidden, otherSession.StatusCode);
+        using var disabledCommit = await DecisionRequest(otherHuman, "approve", signature, expires);
+        Assert.Equal(HttpStatusCode.Forbidden, disabledCommit.StatusCode);
+        app.Configuration["AgentInterface:CheckoutApprovalsEnabled"] = "false";
 
         // Independent customer subjects and grants. Revoking another customer's grant must fail.
         var secondToken = await Token(await Code(otherClient, Scope, otherHuman), otherClient);

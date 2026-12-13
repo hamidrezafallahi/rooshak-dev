@@ -22,6 +22,35 @@ namespace Infrastructure.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("OnlineShop.Domain.Entities.CheckoutOperation", b =>
+                {
+                    b.Property<Guid>("Id").ValueGeneratedNever().HasColumnType("uuid");
+                    b.Property<Guid>("IdempotencyKey").HasColumnType("uuid");
+                    b.Property<int>("CustomerId").HasColumnType("integer");
+                    b.Property<string>("ClientId").IsRequired().HasMaxLength(64).HasColumnType("character varying(64)");
+                    b.Property<string>("GrantId").IsRequired().HasMaxLength(100).HasColumnType("character varying(100)");
+                    b.Property<string>("Resource").IsRequired().HasMaxLength(500).HasColumnType("character varying(500)");
+                    b.Property<string>("RequestHash").IsRequired().HasMaxLength(64).HasColumnType("character varying(64)");
+                    b.Property<string>("QuoteRevision").IsRequired().HasMaxLength(64).HasColumnType("character varying(64)");
+                    b.Property<string>("CartRevision").IsRequired().HasMaxLength(64).HasColumnType("character varying(64)");
+                    b.Property<int>("AddressId").HasColumnType("integer");
+                    b.Property<int>("ShippingMethodId").HasColumnType("integer");
+                    b.Property<int>("PaymentMethodId").HasColumnType("integer");
+                    b.Property<int?>("CouponId").HasColumnType("integer");
+                    b.Property<string>("QuoteJson").IsRequired().HasColumnType("text");
+                    b.Property<string>("State").IsRequired().HasMaxLength(24).HasColumnType("character varying(24)");
+                    b.Property<long>("CreatedUnix").HasColumnType("bigint");
+                    b.Property<long>("ApprovalExpiresUnix").HasColumnType("bigint");
+                    b.Property<long?>("DecidedUnix").HasColumnType("bigint");
+                    b.Property<int?>("OrderId").HasColumnType("integer");
+                    b.Property<long?>("ReservationExpiresUnix").HasColumnType("bigint");
+                    b.HasKey("Id");
+                    b.HasIndex("OrderId").IsUnique();
+                    b.HasIndex("CustomerId", "ClientId", "IdempotencyKey").IsUnique();
+                    b.HasIndex("State", "ReservationExpiresUnix");
+                    b.ToTable("CheckoutOperations");
+                });
+
             modelBuilder.Entity("DiscountCode", b =>
                 {
                     b.Property<int>("Id")
@@ -4116,6 +4145,13 @@ namespace Infrastructure.Migrations
             modelBuilder.Entity("Role", b =>
                 {
                     b.Navigation("Users");
+                });
+            modelBuilder.Entity("OnlineShop.Domain.Entities.CheckoutOperation", b =>
+                {
+                    b.HasOne("OnlineShop.Domain.Entities.Order", null)
+                        .WithMany()
+                        .HasForeignKey("OrderId")
+                        .OnDelete(DeleteBehavior.Restrict);
                 });
 #pragma warning restore 612, 618
         }

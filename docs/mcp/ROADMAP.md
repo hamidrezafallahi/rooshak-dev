@@ -26,3 +26,5 @@ R-MCP-03A accepted: exact code HEAD ebb208016e424309a2b06f3513b55716d1a83b6f, al
 05 accepted at ebf948cb094f2566acf445366219664e785e1aed, all three CI green; PR #11 observed merged. 06 split into 06A checkout quote and explicit read consent, 06B independent human approval + atomic order/reservation, 06C payment initiation/reconciliation. 06A authored, exact CI pending. No new order/payment mutation in 06A.
 
 06A accepted at 053c2fbcb117cc237b41f18623279a135aadd9aa, PR #12 observed merged. 06B1 shared atomic reservation/order creation for existing human checkout, no MCP write exposed, CI pending. 06B2 remains required: durable approval/receipt, grant-bound browser confirmation and expiry coordination; 06C payment attempt lifecycle. Do not mark 06B complete until 06B2 validated.
+
+06B1 accepted at 0c7c116dc570dddf27ef6b535722027b3a10e230, PR #13 observed merged. 06B2 authored: independent signed browser decision, durable idempotency and receipt, reservation expiry, scoped prepare/status only; CI and staging pending. Next 06C payment attempt lifecycle and provider reconciliation; no real checkout activation before 06C and final legacy security/staging gates.

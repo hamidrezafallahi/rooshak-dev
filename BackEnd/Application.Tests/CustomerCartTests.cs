@@ -1,5 +1,7 @@
 using Application.Capabilities.Customer;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Npgsql;
 using OnlineShop.Domain.Entities;
 using OnlineShop.Domain.ValueObjects;
@@ -32,6 +34,22 @@ public sealed class CustomerCartTests
         {
             // Dedicated disposable shop database; never use the identity or production database.
             await db.Database.EnsureCreatedAsync();
+            // Exercise the actual new migration DDL against an existing disposable shop schema.
+            // EnsureCreated created this one new table; remove only it, then apply its committed Up operations.
+            await using (var ddl = await db.Database.BeginTransactionAsync())
+            {
+                await db.Database.ExecuteSqlRawAsync("DROP TABLE \"CheckoutOperations\"");
+                var migration = new global::Infrastructure.Migrations.CustomerCheckoutOperations();
+                var reviewSql = db.GetService<IMigrator>().GenerateScript("20261117081855_ProductImageOriginalUrl",
+                    "20261213070000_CustomerCheckoutOperations", MigrationsSqlGenerationOptions.Idempotent);
+                Assert.Contains("CREATE TABLE", reviewSql, StringComparison.OrdinalIgnoreCase);
+                Assert.Contains("CheckoutOperations", reviewSql);
+                var sqlPath = Environment.GetEnvironmentVariable("ROOSHAK_CHECKOUT_MIGRATION_SQL_PATH");
+                if (!string.IsNullOrWhiteSpace(sqlPath)) await File.WriteAllTextAsync(sqlPath, reviewSql);
+                var commands = db.GetService<IMigrationsSqlGenerator>().Generate(migration.UpOperations, db.Model);
+                foreach (var command in commands) await db.Database.ExecuteSqlRawAsync(command.CommandText);
+                await ddl.CommitAsync();
+            }
             var suffix = Guid.NewGuid().ToString("N");
             User Make(string label)
             {
@@ -265,5 +283,149 @@ public sealed class CustomerCartTests
         }
         await using (var db = new AppDbContext(options))
             Assert.Equal(3, (await db.ProductOffers.SingleAsync(o => o.Id == offerId)).Inventory);
+
+        // Independent customer decision and durable operation replay (real PostgreSQL, synthetic data).
+        var remainingCart = (await Read(firstId)).Cart!;
+        foreach (var remainingLine in remainingCart.Items)
+        {
+            var cleared = await Change(firstId, remainingCart.Revision, CartChange.Remove, remainingLine.Id);
+            Assert.Null(cleared.Error);
+            remainingCart = cleared.Cart!;
+        }
+        var approvalCart = (await Change(firstId, remainingCart.Revision, CartChange.Add, offerId, 1)).Cart!;
+        var approvalQuote = (await Quote(approvalCart.Revision, addressId, shippingId, paymentId, ownCode)).Quote!;
+        Assert.Equal(870m, approvalQuote.FinalPrice);
+        var binding = new CheckoutBinding(firstId, "customer-client-test", "grant-fixture", "https://shop.example.test/mcp/customer");
+        CustomerCheckoutApproval Approval(AppDbContext db) => new(Checkout(db), OrderCreation(db), new CustomerCartTransaction(db),
+            new CheckoutOperationRepository(db), new DiscountCodeRepository(db), new UserRepository(db), new UserAddressRepository(db));
+        async Task<CheckoutOperationResult> Prepare(PrepareCheckoutRequest request, CheckoutBinding? actor = null)
+        {
+            await using var db = new AppDbContext(options);
+            return await Approval(db).Prepare(actor ?? binding, request, CancellationToken.None);
+        }
+        async Task<CheckoutOperationResult> Status(Guid operationId, CheckoutBinding? actor = null)
+        {
+            await using var db = new AppDbContext(options);
+            return await Approval(db).Status(actor ?? binding, operationId, CancellationToken.None);
+        }
+        async Task<CheckoutOperationResult> Decide(Guid operationId, string revision, bool approve,
+            int? actor = null, Func<CheckoutBinding, CancellationToken, Task<bool>>? live = null)
+        {
+            await using var db = new AppDbContext(options);
+            return await Approval(db).Decide(actor ?? firstId, operationId, revision, approve,
+                live ?? ((b, _) => Task.FromResult(b == binding)), CancellationToken.None);
+        }
+        var approvalRequest = new PrepareCheckoutRequest(Guid.NewGuid(), approvalCart.Revision, approvalQuote.QuoteRevision,
+            addressId, shippingId, paymentId, ownCode);
+        var prepared = await Prepare(approvalRequest);
+        Assert.Null(prepared.Error);
+        var pendingReceipt = Assert.IsType<CheckoutReceipt>(prepared.Receipt);
+        Assert.Equal("pending", pendingReceipt.State);
+        Assert.Null(pendingReceipt.OrderId);
+        Assert.Equal(pendingReceipt, (await Prepare(approvalRequest)).Receipt);
+        Assert.Equal("idempotency_conflict", (await Prepare(approvalRequest with { ShippingAddressId = foreignAddressId })).Error);
+        Assert.Equal("idempotency_conflict", (await Prepare(approvalRequest, binding with { GrantId = "other-grant" })).Error);
+        Assert.Equal("not_found", (await Status(pendingReceipt.OperationId, binding with { CustomerId = secondId })).Error);
+        Assert.Equal("not_found", (await Status(pendingReceipt.OperationId, binding with { ClientId = "customer-client-other" })).Error);
+        Assert.Equal("not_found", (await Status(pendingReceipt.OperationId, binding with { GrantId = "other-grant" })).Error);
+        Assert.Equal("not_found", (await Decide(pendingReceipt.OperationId, pendingReceipt.QuoteRevision, true, secondId)).Error);
+        Assert.Equal("quote_conflict", (await Decide(pendingReceipt.OperationId, new string('a',64), true)).Error);
+        await using (var db = new AppDbContext(options))
+        {
+            var review = await Approval(db).Review(firstId, pendingReceipt.OperationId, (b, _) => Task.FromResult(b == binding), CancellationToken.None);
+            Assert.Null(review.Error);
+            Assert.Equal("never-return-address-pii", review.Review!.FullAddress);
+            Assert.Equal(3, (await db.ProductOffers.SingleAsync(o => o.Id == offerId)).Inventory);
+            Assert.Equal(1, (await db.DiscountCode.SingleAsync(c => c.Code == ownCode)).UsedCount);
+            Assert.Equal(2, await db.Orders.CountAsync(o => o.UserId == firstId || o.UserId == secondId));
+            var storedOperation = await db.Set<CheckoutOperation>().SingleAsync(o => o.Id == pendingReceipt.OperationId);
+            Assert.DoesNotContain(ownCode, storedOperation.QuoteJson);
+            Assert.DoesNotContain("never-return-address-pii", storedOperation.QuoteJson);
+        }
+        Assert.Equal("denied", (await Decide(pendingReceipt.OperationId, pendingReceipt.QuoteRevision, false)).Receipt!.State);
+        Assert.Equal("decision_conflict", (await Decide(pendingReceipt.OperationId, pendingReceipt.QuoteRevision, true)).Error);
+
+        var staleRequest = approvalRequest with { IdempotencyKey = Guid.NewGuid() };
+        var staleReceipt = (await Prepare(staleRequest)).Receipt!;
+        await using (var db = new AppDbContext(options))
+        {
+            var methodToChange = await db.ShippingMethods.SingleAsync(s => s.Id == shippingId);
+            methodToChange.Update(null, null, null, 61m, null, firstId);
+            await db.SaveChangesAsync();
+        }
+        Assert.Equal("quote_conflict", (await Decide(staleReceipt.OperationId, staleReceipt.QuoteRevision, true)).Error);
+        var freshQuote = (await Quote(approvalCart.Revision, addressId, shippingId, paymentId, ownCode)).Quote!;
+        var commitRequest = approvalRequest with { IdempotencyKey = Guid.NewGuid(), ExpectedQuoteRevision = freshQuote.QuoteRevision };
+        var ready = (await Prepare(commitRequest)).Receipt!;
+        Assert.Equal("forbidden", (await Decide(ready.OperationId, ready.QuoteRevision, true, live: (_, _) => Task.FromResult(false))).Error);
+        int grantChecks = 0;
+        Assert.Equal("forbidden", (await Decide(ready.OperationId, ready.QuoteRevision, true, live: (_, _) => Task.FromResult(++grantChecks == 1))).Error);
+        Assert.Equal(2, grantChecks);
+        // The second grant check ran after order SaveChanges; rollback must remove the entire provisional order.
+        await using (var db = new AppDbContext(options))
+        {
+            Assert.Equal(3, (await db.ProductOffers.SingleAsync(o => o.Id == offerId)).Inventory);
+            Assert.Equal(1, (await db.DiscountCode.SingleAsync(c => c.Code == ownCode)).UsedCount);
+            Assert.Equal(2, await db.Orders.CountAsync(o => o.UserId == firstId || o.UserId == secondId));
+        }
+        var decisions = await Task.WhenAll(Decide(ready.OperationId, ready.QuoteRevision, true), Decide(ready.OperationId, ready.QuoteRevision, true));
+        Assert.Contains(decisions, x => x.Error == null);
+        Assert.All(decisions, x => Assert.True(x.Error == null || x.Error == "checkout_conflict"));
+        var committedReceipt = (await Status(ready.OperationId)).Receipt!;
+        Assert.Equal("committed", committedReceipt.State);
+        Assert.NotNull(committedReceipt.OrderId);
+        Assert.Equal(871m, committedReceipt.FinalPrice);
+        Assert.Equal(committedReceipt, (await Prepare(commitRequest)).Receipt);
+        Assert.Equal(committedReceipt, (await Decide(ready.OperationId, ready.QuoteRevision, true)).Receipt);
+        Assert.Equal("decision_conflict", (await Decide(ready.OperationId, ready.QuoteRevision, false)).Error);
+        await using (var db = new AppDbContext(options))
+        {
+            Assert.Equal(2, (await db.ProductOffers.SingleAsync(o => o.Id == offerId)).Inventory);
+            Assert.Equal(2, (await db.DiscountCode.SingleAsync(c => c.Code == ownCode)).UsedCount);
+            Assert.Equal(3, await db.Orders.CountAsync(o => o.UserId == firstId || o.UserId == secondId));
+            Assert.False(await new OrderRepository(db).DeleteOrderByUserIdAsJobAsync(committedReceipt.OrderId!.Value, firstId));
+        }
+        // Expiry is durable, exactly once, and uses the same transaction as reservation release.
+        async Task<string> Expire(long when)
+        {
+            await using var db = new AppDbContext(options);
+            return await new CheckoutReservationExpiry(db, new CustomerCartTransaction(db)).Release(ready.OperationId, when, CancellationToken.None);
+        }
+        Assert.Equal("not_due", await Expire(committedReceipt.ReservationExpiresUnix!.Value - 1));
+        var expiryResults = await Task.WhenAll(Expire(committedReceipt.ReservationExpiresUnix.Value), Expire(committedReceipt.ReservationExpiresUnix.Value));
+        Assert.Single(expiryResults.Where(x => x == "reservation_expired"));
+        Assert.All(expiryResults, x => Assert.Contains(x, new[] { "reservation_expired", "checkout_conflict", "not_due" }));
+        Assert.Equal("not_due", await Expire(committedReceipt.ReservationExpiresUnix.Value + 1));
+        Assert.Equal("reservation_expired", (await Status(ready.OperationId)).Receipt!.State);
+        await using (var db = new AppDbContext(options))
+        {
+            Assert.Equal(3, (await db.ProductOffers.SingleAsync(o => o.Id == offerId)).Inventory);
+            Assert.Equal(1, (await db.DiscountCode.SingleAsync(c => c.Code == ownCode)).UsedCount);
+            var expiredOrder = await db.Orders.SingleAsync(o => o.Id == committedReceipt.OrderId);
+            Assert.Equal(OnlineShop.Domain.Enums.OrderStatus.Cancelled, expiredOrder.Status);
+            Assert.False(await db.Set<Payment>().AnyAsync(p => p.Order.UserId == firstId || p.Order.UserId == secondId));
+        }
+        // A synthetic payment row stands for an uncertain external result: expiry must not release stock.
+        var uncertainCart = (await Change(firstId, (await Read(firstId)).Cart!.Revision, CartChange.Add, offerId, 1)).Cart!;
+        var uncertainQuote = (await Quote(uncertainCart.Revision, addressId, shippingId, paymentId)).Quote!;
+        var uncertainRequest = new PrepareCheckoutRequest(Guid.NewGuid(), uncertainCart.Revision, uncertainQuote.QuoteRevision,
+            addressId, shippingId, paymentId);
+        var uncertainPending = (await Prepare(uncertainRequest)).Receipt!;
+        var uncertainReceipt = (await Decide(uncertainPending.OperationId, uncertainPending.QuoteRevision, true)).Receipt!;
+        await using (var db = new AppDbContext(options))
+        {
+            // Direct fixture insert only; no payment handler/gateway/network call.
+            db.Set<Payment>().Add(Payment.Create(uncertainReceipt.OrderId!.Value, uncertainReceipt.FinalPrice, paymentId, firstId));
+            await db.SaveChangesAsync();
+        }
+        await using (var db = new AppDbContext(options))
+            Assert.Equal("reconcile_required", await new CheckoutReservationExpiry(db, new CustomerCartTransaction(db))
+                .Release(uncertainReceipt.OperationId, uncertainReceipt.ReservationExpiresUnix!.Value, CancellationToken.None));
+        Assert.Equal("reconcile_required", (await Status(uncertainReceipt.OperationId)).Receipt!.State);
+        await using (var db = new AppDbContext(options))
+        {
+            Assert.Equal(2, (await db.ProductOffers.SingleAsync(o => o.Id == offerId)).Inventory);
+            Assert.Equal(OnlineShop.Domain.Enums.OrderStatus.Pending, (await db.Orders.SingleAsync(o => o.Id == uncertainReceipt.OrderId)).Status);
+        }
     }
 }

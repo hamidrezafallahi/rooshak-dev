@@ -17,6 +17,14 @@ on:
       - 'BackEnd/Infrastructure/Persistence/CustomerCartTransaction.cs'
       - 'BackEnd/Domain/Entities/Cart*.cs'
       - 'BackEnd/Domain/Entities/Order*.cs'
+      - 'BackEnd/Domain/Entities/CheckoutOperation.cs'
+      - 'BackEnd/Domain/Entities/DiscountCode.cs'
+      - 'BackEnd/Domain/Interfaces/ICheckoutOperationRepository.cs'
+      - 'BackEnd/Infrastructure/Persistence/CheckoutReservationExpiry.cs'
+      - 'BackEnd/Infrastructure/Persistence/Configurations/CheckoutOperationConfiguration.cs'
+      - 'BackEnd/Infrastructure/Migrations/*CustomerCheckoutOperations*.cs'
+      - 'BackEnd/Infrastructure/Migrations/AppDbContextModelSnapshot.cs'
+      - 'BackEnd/Application/Handler/CommandHandler/PaymentCommandHandlers.cs'
       - 'BackEnd/Application/Handler/CommandHandler/OrderCommandsHandler.cs'
       - 'BackEnd/Domain/Interfaces/IOrderRepository.cs'
       - '.github/workflows/mcp-identity-pr.yml'
@@ -44,6 +52,7 @@ jobs:
       ConnectionStrings__ServiceIdentity: Host=127.0.0.1;Port=5432;Database=rooshak_identity_ci;Username=identity_ci;Password=disposable-ci-only
       ROOSHAK_IDENTITY_TEST_CONNECTION: Host=127.0.0.1;Port=5432;Database=rooshak_identity_ci;Username=identity_ci;Password=disposable-ci-only
       ROOSHAK_CART_TEST_CONNECTION: Host=127.0.0.1;Port=5432;Database=rooshak_cart_ci;Username=identity_ci;Password=disposable-ci-only
+      ROOSHAK_CHECKOUT_MIGRATION_SQL_PATH: ${{ github.workspace }}/checkout-operations.sql
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -64,5 +73,11 @@ jobs:
           path: service-identity.sql
       - name: Identity and delegated OAuth tests (strict UTC provider)
         run: dotnet test BackEnd/Application.Tests/Application.Tests.csproj --no-build --filter "FullyQualifiedName~ServiceIdentityTests|FullyQualifiedName~CustomerOAuthTests|FullyQualifiedName~CatalogApiKeyTests"
-      - name: Cart relational tests (isolated shop timestamp configuration)
+      - name: Cart and checkout relational tests (isolated shop timestamp configuration)
         run: dotnet test BackEnd/Application.Tests/Application.Tests.csproj --no-build --filter "FullyQualifiedName~CustomerCartTests"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rooshak-checkout-operations-migration-review
+          path: checkout-operations.sql
+          if-no-files-found: warn

@@ -25,7 +25,7 @@ public static class CustomerOAuth
     public const string SubjectPrefix = "customer:";
     public const string ClientPrefix = "customer-client-";
     public const string ClientClaim = "rooshak_customer_client";
-    public static readonly string[] Scopes = ["customer.profile.read", "customer.addresses.read", "customer.orders.read", "customer.cart.read", "customer.cart.write", "customer.checkout.read"];
+    public static readonly string[] Scopes = ["customer.profile.read", "customer.addresses.read", "customer.orders.read", "customer.cart.read", "customer.cart.write", "customer.checkout.read", "customer.checkout.write"];
     public static bool ReservedClientId(string? id) => id?.StartsWith(ClientPrefix, StringComparison.Ordinal) == true;
     public static bool IsKnownScope(string scope) => Scopes.Contains(scope, StringComparer.Ordinal);
     public static bool Enabled(IConfiguration config) => config.GetValue<bool>("AgentInterface:CustomerEnabled") && config.GetValue<bool>("ServiceIdentity:Enabled");
@@ -128,6 +128,7 @@ public static class CustomerOAuth
         app.MapGet("/api/customer-oauth/grants", ListGrants).RequireAuthorization(HumanPolicy);
         app.MapPost("/api/customer-oauth/grants/{id}/revoke", RevokeGrant).RequireAuthorization(HumanPolicy);
         app.MapPost("/api/customer-oauth/grants/revoke-all", RevokeAll).RequireAuthorization(HumanPolicy);
+        CustomerCheckoutApprovalEndpoints.Map(app);
     }
 
     private static IResult Error(string error) => Results.Forbid(new AuthenticationProperties(new Dictionary<string, string?>
@@ -142,13 +143,13 @@ public static class CustomerOAuth
             (ctx.Request.Host.Port ?? 443) == resource.Port;
     }
 
-    private static async Task<object?> CurrentClient(HttpContext ctx, string? id, IEnumerable<string> scopes)
+    private static async Task<object?> CurrentClient(HttpContext ctx, string? id, IEnumerable<string> scopes, IServiceProvider? services = null)
     {
         var config = ctx.RequestServices.GetRequiredService<IConfiguration>();
         if (!Enabled(config) || !ReservedClientId(id) || !config.GetValue<bool>($"CustomerOAuth:Clients:{id}")) return null;
         var requested = scopes.ToArray();
         if (requested.Length == 0 || requested.Any(s => !IsKnownScope(s))) return null;
-        var apps = ctx.RequestServices.GetRequiredService<IOpenIddictApplicationManager>();
+        var apps = (services ?? ctx.RequestServices).GetRequiredService<IOpenIddictApplicationManager>();
         var ct = ctx.RequestAborted;
         var client = await apps.FindByClientIdAsync(id!, ct);
         if (client == null || !await apps.HasClientTypeAsync(client, ClientTypes.Public, ct) ||
@@ -265,6 +266,26 @@ public static class CustomerOAuth
             !(await grants.GetScopesAsync(grant, ctx.RequestAborted)).ToHashSet(StringComparer.Ordinal).SetEquals(scopes)) return null;
         var actor = await ctx.RequestServices.GetRequiredService<IUserRepository>().GetByIdAsync(userId);
         return actor is { IsActive: true, IsDeleted: false, RoleId: 6 } ? new(userId, clientId!, grantId, scopes.ToArray()) : null;
+    }
+
+    internal static async Task<bool> IsLiveCheckoutGrant(HttpContext ctx, global::Application.Capabilities.Customer.CheckoutBinding binding)
+    {
+        var config = ctx.RequestServices.GetRequiredService<IConfiguration>();
+        if (!Enabled(config) || !CorrectOrigin(ctx, config) || binding.Resource != Resource(config)) return false;
+        // A new identity context avoids reusing tracked grant/client state across the two checks.
+        await using var scope = ctx.RequestServices.CreateAsyncScope();
+        var grants = scope.ServiceProvider.GetRequiredService<IOpenIddictAuthorizationManager>();
+        var apps = scope.ServiceProvider.GetRequiredService<IOpenIddictApplicationManager>();
+        var ct = ctx.RequestAborted;
+        var grant = await grants.FindByIdAsync(binding.GrantId, ct);
+        if (grant == null || !await grants.HasStatusAsync(grant, Statuses.Valid, ct) ||
+            await grants.GetSubjectAsync(grant, ct) != SubjectPrefix + binding.CustomerId.ToString(System.Globalization.CultureInfo.InvariantCulture)) return false;
+        var scopes = await grants.GetScopesAsync(grant, ct);
+        if (!CustomerCheckoutApprovalEndpoints.RequiredScopes.All(s => scopes.Contains(s, StringComparer.Ordinal))) return false;
+        var client = await CurrentClient(ctx, binding.ClientId, scopes, scope.ServiceProvider);
+        if (client == null || await grants.GetApplicationIdAsync(grant, ct) != await apps.GetIdAsync(client, ct)) return false;
+        var actor = await scope.ServiceProvider.GetRequiredService<IUserRepository>().GetByIdAsync(binding.CustomerId);
+        return actor is { IsActive: true, IsDeleted: false, RoleId: 6 };
     }
 
     private static async Task<OnlineShop.Domain.Entities.User?> ActiveActorAsync(HttpContext ctx, IUserRepository users)

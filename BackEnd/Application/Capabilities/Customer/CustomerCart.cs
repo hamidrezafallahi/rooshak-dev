@@ -26,6 +26,7 @@ public interface ICustomerCartTransaction
     Task<CartResult> RunAsync(Func<CancellationToken, Task<CartResult>> operation, bool write, CancellationToken ct);
     Task<T> ReadAsync<T>(Func<CancellationToken, Task<T>> operation, Func<string, T> failure, CancellationToken ct);
     Task<OrderCreationResult> CreateOrderAsync(Func<CancellationToken, Task<OrderCreationResult>> operation, CancellationToken ct);
+    Task<T> WriteAsync<T>(Func<CancellationToken, Task<T>> operation, Func<T, bool> success, Func<string, T> failure, CancellationToken ct);
 }
 
 public sealed class CustomerCartHandler(IUserRepository users, ICartRepository carts, ICartItemRepository items,

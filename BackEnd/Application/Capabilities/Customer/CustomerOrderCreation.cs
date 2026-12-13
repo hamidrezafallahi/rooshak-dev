@@ -6,8 +6,8 @@ namespace Application.Capabilities.Customer;
 
 public sealed record OrderCreationResult(string? Error, int? OrderId);
 
-// Shared transaction core, currently reachable ONLY from existing human storefront checkout.
-// Do not expose this service as an MCP tool until durable human approval and receipt are implemented.
+// Shared transaction core: existing human storefront and independent signed checkout decision.
+// Never expose this service directly as an MCP tool.
 public sealed class CustomerOrderCreation(CustomerCheckoutHandler checkout, ICustomerCartTransaction transaction,
     ICartRepository carts, ICartItemRepository items, IProductOfferRepository offers,
     IDiscountCodeRepository coupons, IOrderRepository orders)
@@ -18,7 +18,7 @@ public sealed class CustomerOrderCreation(CustomerCheckoutHandler checkout, ICus
             new PreviewMyCheckout(customerId, "", addressId, shippingMethodId, paymentMethodId,
                 string.IsNullOrWhiteSpace(coupon) ? null : coupon), null, token), ct);
 
-    // Future approved path must compare its persisted expected quote, not use deriveRevision.
+    // Approved path compares its persisted expected quote, never derives a new revision.
     internal async Task<OrderCreationResult> CreateWithinTransaction(PreviewMyCheckout request,
         string? approvedQuoteRevision, CancellationToken ct)
     {

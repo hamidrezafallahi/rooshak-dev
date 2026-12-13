@@ -14,6 +14,7 @@ const scopeLabels: Record<string, string> = {
   'customer.cart.read': 'مشاهده سبد خرید / Read cart',
   'customer.cart.write': 'افزودن، تغییر تعداد و حذف اقلام سبد خرید / Edit cart items',
   'customer.checkout.read': 'محاسبه پیش‌فاکتور و روش‌های پرداخت بدون ثبت سفارش / Preview checkout without placing an order',
+  'customer.checkout.write': 'آماده‌سازی درخواست سفارش؛ ثبت فقط پس از تأیید مستقل شما / Prepare order request; separate confirmation required',
 };
 const headers = {
   'Cache-Control': 'private, no-store',
@@ -104,7 +105,7 @@ export async function GET(req: Request) {
     }
     const values = requestFields(params, cfg);
     if (!values) return html('درخواست نامعتبر است. / Invalid request.', 400);
-    return html(label + `<p>کلاینت <code>${escape(values[0])}</code> درخواست دسترسی زیر را دارد:</p><ul>${values[3].split(' ').map(s => '<li>' + escape(scopeLabels[s]) + '</li>').join('')}</ul><p>مقصد بازگشت: <code>${escape(values[1])}</code></p><p>این مجوز شامل پرداخت یا ثبت سفارش نیست. مشاهده پروفایل، آدرس و سفارش فقط با مجوز متناظر انجام می‌شود. با مجوز خواندن و تغییر سبد خرید، در صورت فعال بودن قابلیت در محیط آزمایشی، ایجنت می‌تواند اقلام سبد را اضافه، کم یا حذف کند. هیچ سفارش یا پرداختی انجام نمی‌شود. دسترسی را می‌توانید لغو کنید.</p><form method="post" action="/auth/agent-consent">${signed(cfg, access, 'consent', values)}${fields.map((k, i) => hidden(k, values[i])).join('')}<button type="submit" name="decision" value="approve">تأیید / Allow</button><button type="submit" name="decision" value="deny">رد / Deny</button></form><p><a href="/auth/agent-consent">مدیریت مجوزهای قبلی</a></p>`);
+    return html(label + `<p>کلاینت <code>${escape(values[0])}</code> درخواست دسترسی زیر را دارد:</p><ul>${values[3].split(' ').map(s => '<li>' + escape(scopeLabels[s]) + '</li>').join('')}</ul><p>مقصد بازگشت: <code>${escape(values[1])}</code></p><p>این مجوز به ایجنت اجازه پرداخت یا ثبت مستقیم سفارش نمی‌دهد. ثبت سفارش مستلزم تأیید جداگانه شما در صفحه اختصاصی روشاک است. مشاهده پروفایل، آدرس و سفارش فقط با مجوز متناظر انجام می‌شود. با مجوز خواندن و تغییر سبد خرید، در صورت فعال بودن قابلیت در محیط آزمایشی، ایجنت می‌تواند اقلام سبد را اضافه، کم یا حذف کند. هیچ پرداختی از طریق این مجوز انجام نمی‌شود. دسترسی را می‌توانید لغو کنید.</p><form method="post" action="/auth/agent-consent">${signed(cfg, access, 'consent', values)}${fields.map((k, i) => hidden(k, values[i])).join('')}<button type="submit" name="decision" value="approve">تأیید / Allow</button><button type="submit" name="decision" value="deny">رد / Deny</button></form><p><a href="/auth/agent-consent">مدیریت مجوزهای قبلی</a></p>`);
   } catch { return html('سرویس مجوز در دسترس نیست. / Service unavailable.', 503); }
 }
 export async function POST(req: Request) {
