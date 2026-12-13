@@ -134,12 +134,12 @@ public sealed class CustomerOAuthTests
             var first = Make(userId, true);
             var second = Make(otherId, true);
             var staff = Make(staffId, true);
-            var disabled = Make(disabledId, false);
+            var disabledUser = Make(disabledId, false);
             first.SetRole(customerRole, userId);
             second.SetRole(customerRole, otherId);
-            disabled.SetRole(customerRole, disabledId);
+            disabledUser.SetRole(customerRole, disabledId);
             staff.SetRole(staffRole, staffId);
-            db.Users.AddRange(first, second, staff, disabled);
+            db.Users.AddRange(first, second, staff, disabledUser);
             await db.SaveChangesAsync();
             UserAddress Address(int owner, string label) =>
                 UserAddress.Create(owner, label, "09000000008", "fixture-city", "fixture-state", "1234567890", label + "-street", owner);
