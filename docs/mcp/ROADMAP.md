@@ -4,8 +4,9 @@ One coordinated draft PR, feature/rooshak-mcp. Base 34e20f63f9cd21de4987ece83810
 |---|---|---|
 | R-MCP-00 | Source inventory, handler/DTO and security review, Luca/Studio comparison | Initial inventory recorded; deeper checks outstanding |
 | R-MCP-01 | SDK foundation, isolated tests, protocol discovery/call, limits, errors/audit | Initial SDK transport and wire acceptance passed (8 tests); bounded request cancellation and correlation added, pending CI; full ingress deferred to isolated runtime gate |
-| R-MCP-02 | Public read projections, visibility, pagination and real calls | 02A CI accepted; 02B four additional tools and shared price fix authored, pending exact code CI |
-| R-MCP-03 | Resource-bound OAuth, persisted grants, revocation, per-tool scopes | Planned |
+| R-MCP-02 | Public read projections, visibility, pagination and real calls | 02A and 02B CI accepted; 14 public tools |
+| R-MCP-03A | Resource-bound workload OAuth, persisted grants, client lifecycle | Authored; CI and migration validation pending |
+| R-MCP-03B | Customer PKCE, consent, persisted customer grants and ownership boundary | Next after 03A green |
 | R-MCP-04 | Customer profile/addresses/orders/support ownership | Planned; ownership audit prerequisite |
 | R-MCP-05 | Offer-aware cart, server pricing and optimistic concurrency | Planned |
 | R-MCP-06 | Preview, human approval, checkout, payment handoff, receipt/reconciliation | Planned; transaction hardening prerequisite |
@@ -14,4 +15,4 @@ One coordinated draft PR, feature/rooshak-mcp. Base 34e20f63f9cd21de4987ece83810
 | R-MCP-09 | Individually justified advanced/admin capabilities | Planned; default deny |
 | R-MCP-10 | Real clients, isolated PostgreSQL and cross-runtime wire | Planned |
 | R-MCP-11 | Scoped acceptance, regression, documented release review | Planned |
-Next: verify exact code HEAD e8cf523ac6ea00616cb7ac09bb62bd9f5515b94a CI; fix targeted failures only, then R-MCP-03 resource-bound OAuth and persisted grants using frozen Luca reference. Domain audits continue just-in-time before protected phases. Full-host TLS/proxy/chunked-body/protocol cancellation and PostgreSQL translation acceptance remain isolated runtime gates. Never merge/publish/deploy without owner approval.
+Next: verify exact-head R-MCP-03A identity PostgreSQL CI and existing MCP regression, then 03B customer OAuth. PR #7 was already merged externally; continuation on a new draft PR from master a418769084145649dc53ffc915f173ae518448b4. No merge/deploy. Full ingress and transaction gates remain.
