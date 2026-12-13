@@ -182,7 +182,7 @@ public sealed class CustomerOAuthTests
             orderId = order.Id; otherOrderId = foreignOrder.Id; deletedOrderId = removedOrder.Id;
             var applications = scope.ServiceProvider.GetRequiredService<IOpenIddictApplicationManager>();
             await applications.CreateAsync(CustomerOAuth.CreateDescriptor(clientId, Redirect, [Scope, "customer.addresses.read", "customer.orders.read"], Resource));
-            await applications.CreateAsync(CustomerOAuth.CreateDescriptor(otherClient, Redirect, [Scope, "customer.addresses.read", "customer.orders.read", "customer.cart.read", "customer.cart.write"], Resource));
+            await applications.CreateAsync(CustomerOAuth.CreateDescriptor(otherClient, Redirect, [Scope, "customer.addresses.read", "customer.orders.read", "customer.cart.read", "customer.cart.write", "customer.checkout.read"], Resource));
             await applications.CreateAsync(ServiceClientProvisioning.CreateDescriptor(machine, machineSecret, [ServiceIdentityPolicies.ReadScope], WorkloadResource));
         }
         using var http = app.GetTestClient();
@@ -441,6 +441,17 @@ public sealed class CustomerOAuthTests
         Assert.Equal(new[] { "add_cart_item", "customer_health", "get_my_cart", "preview_cart_total", "remove_cart_item", "update_cart_item", "validate_cart", "validate_discount_code" }, await CartTools(cartFullToken));
         app.Configuration["AgentInterface:CartWritesEnabled"] = "false";
         Assert.Equal(readTools, await CartTools(cartFullToken));
+
+        // New checkout consent cannot silently enlarge existing cart grants.
+        var checkoutOnly = await Token(await Code(otherClient, "customer.checkout.read", otherHuman), otherClient);
+        var checkoutWithoutAddress = await Token(await Code(otherClient, "customer.checkout.read customer.cart.read", otherHuman), otherClient);
+        var checkoutFull = await Token(await Code(otherClient, "customer.checkout.read customer.cart.read customer.addresses.read", otherHuman), otherClient);
+        Assert.Equal(new[] { "customer_health" }, await CartTools(checkoutOnly));
+        Assert.Equal(readTools, await CartTools(checkoutWithoutAddress));
+        Assert.Equal(new[] { "customer_health", "get_my_address", "get_my_cart", "list_checkout_payment_methods", "list_my_addresses", "preview_cart_total", "preview_checkout", "validate_cart", "validate_discount_code" }, await CartTools(checkoutFull));
+        using var ungrantedQuote = await Raw(CustomerOAuth.McpPath, cartReadToken, "tools/call",
+            ",\"params\":{\"name\":\"preview_checkout\",\"arguments\":{}}");
+        Assert.DoesNotContain("quoteRevision", await ungrantedQuote.Content.ReadAsStringAsync(), StringComparison.OrdinalIgnoreCase);
 
         // Independent customer subjects and grants. Revoking another customer's grant must fail.
         var secondToken = await Token(await Code(otherClient, Scope, otherHuman), otherClient);
