@@ -526,8 +526,13 @@ public class UploadFailureTests
     private static CategoryCommandHandler Categories(Table<Category> table, FakeUploader uploader) =>
         new(table.Repository<ICategoryRepository>(), SignedIn(), uploader, table);
 
+    private sealed class OrdinaryArticles : global::Application.Capabilities.Content.IManagedArticleGuard
+    {
+        public Task<bool> IsManagedAsync(int blogId, CancellationToken ct) => Task.FromResult(false);
+    }
+
     private static BlogCommandHandler Blogs(Table<Blog> table, FakeUploader uploader) =>
-        new(table.Repository<IBlogRepository>(), null!, SignedIn(), uploader, table);
+        new(table.Repository<IBlogRepository>(), null!, SignedIn(), uploader, table, new OrdinaryArticles());
 
     private static SlideCommandHandler Slides(Table<Slide> table, FakeUploader uploader) =>
         new(table.Repository<ISlideRepository>(), SignedIn(), uploader, table);

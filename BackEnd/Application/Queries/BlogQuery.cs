@@ -11,6 +11,8 @@ namespace Application.Queries
     public class GetBlogByIdQuery : IRequest<ServiceResult<BlogDto?>>
     {
         public int Id { get; set; }
+        // Only set by a trusted server-side human admin authorization check.
+        public bool IncludeInactive { get; set; }
     }
     public class GetBlogBySlugQuery : IRequest<ServiceResult<BlogDto?>>
     {
