@@ -22,6 +22,39 @@ namespace Infrastructure.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("OnlineShop.Domain.Entities.ArticleIntegrationLink", b =>
+                {
+                    b.Property<int>("Id").ValueGeneratedOnAdd().HasColumnType("integer");
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+                    b.Property<int>("BlogId").HasColumnType("integer");
+                    b.Property<string>("ClientId").IsRequired().HasMaxLength(128).HasColumnType("character varying(128)");
+                    b.Property<string>("Resource").IsRequired().HasMaxLength(500).HasColumnType("character varying(500)");
+                    b.Property<string>("ExternalId").IsRequired().HasMaxLength(128).HasColumnType("character varying(128)");
+                    b.Property<string>("IntentId").IsRequired().HasMaxLength(128).HasColumnType("character varying(128)");
+                    b.Property<string>("ContentHash").IsRequired().HasMaxLength(64).HasColumnType("character varying(64)");
+                    b.Property<string>("SnapshotHash").IsRequired().HasMaxLength(64).HasColumnType("character varying(64)");
+                    b.Property<string>("RequestHash").IsRequired().HasMaxLength(64).HasColumnType("character varying(64)");
+                    b.Property<string>("DraftKey").IsRequired().HasMaxLength(128).HasColumnType("character varying(128)");
+                    b.Property<int>("Revision").HasColumnType("integer");
+                    b.Property<long>("ImportedBlogVersion").HasColumnType("bigint");
+                    b.Property<string>("PublishKey").HasMaxLength(128).HasColumnType("character varying(128)");
+                    b.Property<string>("PublishedUrl").HasMaxLength(800).HasColumnType("character varying(800)");
+                    b.Property<string>("ExternalApprovalId").HasMaxLength(128).HasColumnType("character varying(128)");
+                    b.Property<string>("ExternalApproverId").HasMaxLength(128).HasColumnType("character varying(128)");
+                    b.Property<string>("ApprovalKeyId").HasMaxLength(64).HasColumnType("character varying(64)");
+                    b.Property<string>("ApprovalSignatureHash").HasMaxLength(64).HasColumnType("character varying(64)");
+                    b.Property<int?>("ExternalPolicyRevision").HasColumnType("integer");
+                    b.Property<long?>("ApprovalExpiresUnix").HasColumnType("bigint");
+                    b.Property<long?>("PublishedUnix").HasColumnType("bigint");
+                    b.HasKey("Id");
+                    b.HasIndex("BlogId").IsUnique();
+                    b.HasIndex("ClientId", "DraftKey").IsUnique();
+                    b.HasIndex("ClientId", "PublishKey").IsUnique();
+                    b.HasIndex("ClientId", "ExternalId", "Revision").IsUnique();
+                    b.HasIndex("ClientId", "ExternalApprovalId").IsUnique();
+                    b.ToTable("ArticleIntegrationLinks");
+                });
+
             modelBuilder.Entity("OnlineShop.Domain.Entities.CheckoutOperation", b =>
                 {
                     b.Property<Guid>("Id").ValueGeneratedNever().HasColumnType("uuid");
@@ -4170,6 +4203,15 @@ namespace Infrastructure.Migrations
                         .WithMany()
                         .HasForeignKey("PaymentId")
                         .OnDelete(DeleteBehavior.Restrict);
+                });
+            modelBuilder.Entity("OnlineShop.Domain.Entities.ArticleIntegrationLink", b =>
+                {
+                    b.HasOne("OnlineShop.Domain.Entities.Blog", "Blog")
+                        .WithOne()
+                        .HasForeignKey("OnlineShop.Domain.Entities.ArticleIntegrationLink", "BlogId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                    b.Navigation("Blog");
                 });
 #pragma warning restore 612, 618
         }

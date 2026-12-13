@@ -41,6 +41,9 @@ namespace OnlineShop.Infrastructure
             services.AddScoped<IPasswordHasher<User>, PasswordHasher<User>>();
             services.AddScoped<IJwtService, JwtService>();
             services.AddScoped<IBlogRepository, BlogRepository>();
+            services.AddScoped<ArticleIntegrationStore>();
+            services.AddScoped<global::Application.Capabilities.Content.IArticleIntegrationStore>(sp => sp.GetRequiredService<ArticleIntegrationStore>());
+            services.AddScoped<global::Application.Capabilities.Content.IManagedArticleGuard>(sp => sp.GetRequiredService<ArticleIntegrationStore>());
             services.AddScoped<IBrandRepository, BrandRepository>();
             services.AddScoped<ICartItemRepository, CartItemRepository>();
             services.AddScoped<ICartRepository, CartRepository>();
