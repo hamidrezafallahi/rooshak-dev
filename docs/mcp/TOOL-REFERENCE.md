@@ -21,3 +21,5 @@ Offers contain IDs, public seller name/slug, product name/slug, variant, base/fi
 03A protected /mcp/service: only service_identity_health, requires articles.read with exact audience, persisted scope/resource permission and operator marker. Does not publish or implement Studio profile yet. Draft/publish scopes reserved for 07; no write tool. Customer and admin resources absent. Public 14-tool inventory unchanged.
 
 03B: /mcp/customer exposes customer_health only, reports client and scopes, no private actor ID or business data. Profile/address/order/cart scopes reserved until R-MCP-04/05, not operational. Public/service collections remain separate.
+
+04 customer tools (all read-only): get_my_profile (customer.profile.read); list_my_addresses and get_my_address (customer.addresses.read); list_my_orders, get_my_order, get_my_order_status (customer.orders.read). list cursor afterId; order item cursor afterItemId; limit 1..20. customer_health always available to a valid delegation. Order totals stored toman, line prices historical; no payment/linked address or credential data. Cart scopes remain reserved.

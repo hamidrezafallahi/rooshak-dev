@@ -30,7 +30,7 @@ public static class AgentInterfaceHosting
         services.AddMcpServer().WithHttpTransport(options =>
         {
             options.SessionMode = HttpServerSessionMode.Stateless;
-            options.ConfigureSessionOptions = (http, session, ct) =>
+            options.ConfigureSessionOptions = async (http, session, ct) =>
             {
                 var tools = new McpServerPrimitiveCollection<McpServerTool>();
                 if (publicEnabled && http.Request.Path.Value == Path)
@@ -68,10 +68,12 @@ public static class AgentInterfaceHosting
                     tools.Add(McpServerTool.Create(typeof(ServiceIdentityTool).GetMethod(nameof(ServiceIdentityTool.Health))!,
                         target: null, options: new() { Services = http.RequestServices }));
                 else if (customerEnabled && http.Request.Path.Value == CustomerOAuth.McpPath)
+                {
                     tools.Add(McpServerTool.Create(typeof(CustomerIdentityTool).GetMethod(nameof(CustomerIdentityTool.Health))!,
                         target: null, options: new() { Services = http.RequestServices }));
+                    await CustomerReadTools.AddAuthorizedTools(http, tools);
+                }
                 session.ToolCollection = tools;
-                return Task.CompletedTask;
             };
         });
         return true;
