@@ -13,6 +13,7 @@ const scopeLabels: Record<string, string> = {
   'customer.orders.read': 'مشاهده سفارش‌ها / Read orders',
   'customer.cart.read': 'مشاهده سبد خرید / Read cart',
   'customer.cart.write': 'افزودن، تغییر تعداد و حذف اقلام سبد خرید / Edit cart items',
+  'customer.checkout.read': 'محاسبه پیش‌فاکتور و روش‌های پرداخت بدون ثبت سفارش / Preview checkout without placing an order',
 };
 const headers = {
   'Cache-Control': 'private, no-store',

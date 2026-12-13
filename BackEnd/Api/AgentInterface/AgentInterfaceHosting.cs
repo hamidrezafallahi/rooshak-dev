@@ -73,6 +73,7 @@ public static class AgentInterfaceHosting
                         target: null, options: new() { Services = http.RequestServices }));
                     await CustomerReadTools.AddAuthorizedTools(http, tools);
                     await CustomerCartTools.AddAuthorizedTools(http, tools);
+                    await CustomerCheckoutTools.AddAuthorizedTools(http, tools);
                 }
                 session.ToolCollection = tools;
             };

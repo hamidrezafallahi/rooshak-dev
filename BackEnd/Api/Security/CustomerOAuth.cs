@@ -25,7 +25,7 @@ public static class CustomerOAuth
     public const string SubjectPrefix = "customer:";
     public const string ClientPrefix = "customer-client-";
     public const string ClientClaim = "rooshak_customer_client";
-    public static readonly string[] Scopes = ["customer.profile.read", "customer.addresses.read", "customer.orders.read", "customer.cart.read", "customer.cart.write"];
+    public static readonly string[] Scopes = ["customer.profile.read", "customer.addresses.read", "customer.orders.read", "customer.cart.read", "customer.cart.write", "customer.checkout.read"];
     public static bool ReservedClientId(string? id) => id?.StartsWith(ClientPrefix, StringComparison.Ordinal) == true;
     public static bool IsKnownScope(string scope) => Scopes.Contains(scope, StringComparer.Ordinal);
     public static bool Enabled(IConfiguration config) => config.GetValue<bool>("AgentInterface:CustomerEnabled") && config.GetValue<bool>("ServiceIdentity:Enabled");

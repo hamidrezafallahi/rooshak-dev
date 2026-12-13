@@ -11,7 +11,11 @@ public sealed record CartLine(int Id, int OfferId, int ProductId, string? Name, 
     int Quantity, int AvailableQuantity, decimal BaseUnitPrice, decimal UnitPrice, decimal TotalPrice, bool Available);
 public sealed record CartView(string Revision, bool Editable, bool Valid, IReadOnlyList<CartLine> Items,
     decimal MerchandiseSubtotal, decimal ProductDiscount, decimal EstimatedMerchandiseTotal, string PriceUnit);
-public sealed record CartResult(string? Error, CartView? Cart, bool? CouponValid = null, decimal? CouponDiscount = null, decimal? EstimatedAfterCoupon = null);
+public sealed record CartResult(string? Error, CartView? Cart, bool? CouponValid = null, decimal? CouponDiscount = null, decimal? EstimatedAfterCoupon = null)
+{
+    // Internal quote binding only; never serialized in the cart tool response.
+    internal int? CouponId { get; init; }
+}
 public sealed record ReadMyCart(int CustomerId, string? Coupon = null) : IRequest<CartResult>;
 public enum CartChange { Add, SetQuantity, Remove }
 public sealed record ChangeMyCart(int CustomerId, string ExpectedRevision, CartChange Change, int TargetId, int Quantity = 0) : IRequest<CartResult>;
@@ -20,6 +24,7 @@ public sealed record ChangeMyCart(int CustomerId, string ExpectedRevision, CartC
 public interface ICustomerCartTransaction
 {
     Task<CartResult> RunAsync(Func<CancellationToken, Task<CartResult>> operation, bool write, CancellationToken ct);
+    Task<T> ReadAsync<T>(Func<CancellationToken, Task<T>> operation, Func<string, T> failure, CancellationToken ct);
 }
 
 public sealed class CustomerCartHandler(IUserRepository users, ICartRepository carts, ICartItemRepository items,
@@ -77,7 +82,10 @@ public sealed class CustomerCartHandler(IUserRepository users, ICartRepository c
         var total = lines.Sum(l => l.TotalPrice);
         return new(cart, rows, new(revision, editable, valid, lines, subtotal, subtotal - total, total, "toman"));
     }
-    public Task<CartResult> Handle(ReadMyCart r, CancellationToken ct) => transaction.RunAsync(async token =>
+    public Task<CartResult> Handle(ReadMyCart r, CancellationToken ct) => transaction.RunAsync(token => ReadWithinTransaction(r, token), false, ct);
+
+    // Caller owns the transaction; checkout reads cart, coupon and shipping/payment selections in one snapshot.
+    internal async Task<CartResult> ReadWithinTransaction(ReadMyCart r, CancellationToken token)
     {
         if (r.CustomerId <= 0 || !await Active(r.CustomerId, token)) return Error("forbidden");
         var snapshot = await Load(r.CustomerId, token);
@@ -96,8 +104,8 @@ public sealed class CustomerCartHandler(IUserRepository users, ICartRepository c
         var coupon = candidates[0];
         var total = snapshot.View.EstimatedMerchandiseTotal;
         var discount = Math.Clamp(coupon.IsPercent ? total * Math.Min(coupon.Amount, 100m) / 100m : coupon.Amount, 0m, total);
-        return new(null, snapshot.View, true, discount, total - discount);
-    }, false, ct);
+        return new CartResult(null, snapshot.View, true, discount, total - discount) { CouponId = coupon.Id };
+    }
 
     public Task<CartResult> Handle(ChangeMyCart r, CancellationToken ct)
     {
