@@ -48,6 +48,8 @@ namespace OnlineShop.Infrastructure
             services.AddScoped<global::Application.Capabilities.Customer.CustomerCartHandler>();
             services.AddScoped<global::Application.Capabilities.Customer.CustomerCheckoutHandler>();
             services.AddScoped<global::Application.Capabilities.Customer.CustomerOrderCreation>();
+            services.AddScoped<global::Application.Capabilities.Customer.CustomerCheckoutApproval>();
+            services.AddScoped<ICheckoutOperationRepository, CheckoutOperationRepository>();
             services.AddScoped<ICategoryRepository, CategoryRepository>();
             services.AddScoped<IDiscountRepository, DiscountRepository>();
             services.AddScoped<IOrderItemRepository, OrderItemRepository>();
