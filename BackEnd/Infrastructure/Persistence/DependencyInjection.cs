@@ -95,7 +95,9 @@ namespace OnlineShop.Infrastructure
             services.AddSingleton<IBackupService, PostgresBackupService>();
             services.AddHostedService<AutoBackupHostedService>();
             services.AddScoped<ISampleSeedService, SampleSeedService>();
-            services.AddHttpClient<IPaymentGateway, ZarinpalPaymentGateway>();
+            // No operational dynamic provider is installed until R-PAY-03.
+            services.AddScoped<PaymentProviderResolver>();
+            services.AddHttpClient<ZarinpalPaymentGateway>();
             services.AddScoped<ManagedPaymentOrchestrator>();
             services.AddHttpClient<ManagedZarinpalGateway>()
                 .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });

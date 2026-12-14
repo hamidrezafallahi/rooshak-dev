@@ -23,6 +23,8 @@ on:
       - 'BackEnd/Application.Tests/ServiceIdentity*Tests.cs'
       - 'BackEnd/Application.Tests/CustomerOAuthTests.cs'
       - 'BackEnd/Application.Tests/CustomerCartTests.cs'
+      - 'BackEnd/Application.Tests/PaymentProviderResolverTests.cs'
+      - 'BackEnd/Application/Common/Interfaces/PaymentProviderResolver.cs'
       - 'BackEnd/Infrastructure/Persistence/CustomerCartTransaction.cs'
       - 'BackEnd/Domain/Entities/Cart*.cs'
       - 'BackEnd/Domain/Entities/Order*.cs'
@@ -88,7 +90,7 @@ jobs:
       - name: Identity and delegated OAuth tests (strict UTC provider)
         run: dotnet test BackEnd/Application.Tests/Application.Tests.csproj --no-build --filter "FullyQualifiedName~ServiceIdentityTests|FullyQualifiedName~CustomerOAuthTests|FullyQualifiedName~CatalogApiKeyTests"
       - name: Cart and checkout relational tests (isolated shop timestamp configuration)
-        run: dotnet test BackEnd/Application.Tests/Application.Tests.csproj --no-build --filter "FullyQualifiedName~CustomerCartTests"
+        run: dotnet test BackEnd/Application.Tests/Application.Tests.csproj --no-build --filter "FullyQualifiedName~CustomerCartTests|FullyQualifiedName~PaymentProviderResolverTests"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -1,4 +1,5 @@
-﻿using Application.Dtos;
+using Application.Common.Interfaces;
+using Application.Dtos;
 using Application.Queries;
 using Common;
 using MediatR;
@@ -7,7 +8,7 @@ using Microsoft.EntityFrameworkCore;
 using OnlineShop.Domain.Entities;
 using OnlineShop.Domain.Interfaces;
 
-    public class PaymentMethodQueryHandler(IPaymentMethodRepository _repo,IEntityConfigRepository _configRepo) : 
+    public class PaymentMethodQueryHandler(IPaymentMethodRepository _repo,IEntityConfigRepository _configRepo, PaymentProviderResolver _providers) : 
         IRequestHandler<GetAllPaymentMethodsQuery, ServiceResult<ListDto<PaymentMethodDto>>>,
         IRequestHandler<GetPaymentMethods4selectOptionQuery, ServiceResult<ListDto<SelectOptionDto>>>,
         IRequestHandler<GetPaymentMethodByIdQuery, ServiceResult<PaymentMethodDto>>
@@ -41,8 +42,13 @@ using OnlineShop.Domain.Interfaces;
                 query = _repo.Query(b => b.IsActive);
             }
         }
+        if (request.AvailableForCheckout)
+        {
+            var codes = _providers.AvailableMethodCodes(PaymentEnvironment.Live);
+            query = query.Where(p => p.IsActive && !p.IsDeleted && p.IsOnline && codes.Contains(p.Code));
+        }
         int totalCount = await query.CountAsync(cancellationToken);
-        var pagedEntity = await query
+        var pagedEntity = await query.OrderBy(p => p.DisplayOrder).ThenBy(p => p.Id)
             .Skip((pageNumber - 1) * pageSize)
             .Take(pageSize)
             .ToListAsync(cancellationToken);
@@ -55,7 +61,7 @@ using OnlineShop.Domain.Interfaces;
                 IsOnline = x.IsOnline,
                 IsActive = x.IsActive,
                 DisplayOrder = x.DisplayOrder,
-                ConfigJson = x.ConfigJson
+                ConfigJson = null
             }).ToList();
         dynamic? config = null;
 
@@ -118,7 +124,7 @@ using OnlineShop.Domain.Interfaces;
                 IsOnline = entity.IsOnline,
                 IsActive = entity.IsActive,
                 DisplayOrder = entity.DisplayOrder,
-                ConfigJson = entity.ConfigJson
+                ConfigJson = null
             };
 
             return ServiceResult<PaymentMethodDto>.Ok(dto);

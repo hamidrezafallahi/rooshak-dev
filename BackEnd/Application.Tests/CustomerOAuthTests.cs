@@ -116,6 +116,7 @@ public sealed class CustomerOAuthTests
         builder.Services.AddScoped<ICheckoutOperationRepository, CheckoutOperationRepository>();
         builder.Services.AddScoped<ICustomerCartTransaction, CustomerCartTransaction>();
         builder.Services.AddScoped<CustomerCartHandler>();
+        builder.Services.AddScoped<global::Application.Common.Interfaces.PaymentProviderResolver>();
         builder.Services.AddScoped<CustomerCheckoutHandler>();
         builder.Services.AddScoped<CustomerOrderCreation>();
         builder.Services.AddScoped<CustomerCheckoutApproval>();

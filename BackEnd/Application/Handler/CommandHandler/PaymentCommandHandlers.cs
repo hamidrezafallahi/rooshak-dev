@@ -128,10 +128,9 @@ namespace Application.Handler.CommandHandler
     // ================= Start Payment Handler =================
     public class RequestPaymentCommandHandler(
             IOrderRepository _orderRepo,
-            IPaymentRepository _paymentRepo,
             IHttpContextAccessor _accessor,
-            IPaymentGateway _gateway,
-            IConfiguration _configuration,
+            IPaymentMethodRepository _methods,
+            PaymentProviderResolver _providers,
             ICheckoutOperationRepository _checkoutLedger) :
         IRequestHandler<RequestPaymentCommand, ServiceResult<PaymentStartDto>>
     {
@@ -150,36 +149,12 @@ namespace Application.Handler.CommandHandler
             if (order.Status != OrderStatus.Pending)
                 return ServiceResult<PaymentStartDto>.Failed("این سفارش در وضعیت قابل پرداخت نیست.");
 
-            var payment = Payment.Create(order.Id, order.FinalPrice, order.PaymentMethodId, userId.Value);
-            await _paymentRepo.AddAsync(payment);
-            await _paymentRepo.SaveChangesAsync(cancellationToken);
+            var method = await _methods.GetByIdAsync(order.PaymentMethodId);
+            if (method == null || _providers.ResolveForNew(method, PaymentEnvironment.Live, order.FinalPrice) == null)
+                return ServiceResult<PaymentStartDto>.Failed("payment_provider_unavailable");
 
-            var callbackBase = _configuration["Zarinpal:CallbackUrl"]
-                ?? "http://localhost:3000/fa/payment";
-            var separator = callbackBase.Contains('?', StringComparison.Ordinal) ? "&" : "?";
-            var callbackUrl = $"{callbackBase}{separator}orderId={order.Id}";
-
-            var gatewayResult = await _gateway.RequestPaymentAsync(
-                payment.Amount,
-                callbackUrl: callbackUrl,
-                description: $"Order #{payment.OrderId}"
-            );
-
-            if (!gatewayResult.IsSuccess || string.IsNullOrWhiteSpace(gatewayResult.Authority))
-            {
-                payment.MarkAsFailed(gatewayResult.Authority ?? string.Empty, userId.Value);
-                await _paymentRepo.SaveChangesAsync(cancellationToken);
-                return ServiceResult<PaymentStartDto>.Failed(
-                    gatewayResult.ErrorMessage ?? "درخواست پرداخت به درگاه انجام نشد.");
-            }
-
-            payment.SetTransactionId(gatewayResult.Authority, userId.Value);
-            await _paymentRepo.SaveChangesAsync(cancellationToken);
-
-            return ServiceResult<PaymentStartDto>.Ok(new PaymentStartDto
-            {
-                PaymentUrl = gatewayResult.PaymentUrl
-            });
+            // R-PAY-04 will dispatch only after an immutable attempt is committed.
+            return ServiceResult<PaymentStartDto>.Failed("payment_lifecycle_unavailable");
         }
     }
 
@@ -187,9 +162,7 @@ namespace Application.Handler.CommandHandler
     public class VerifyPaymentCommandHandler(
             IOrderRepository _orderRepo,
             IPaymentRepository _paymentRepo,
-            ICartRepository _cartRepo,
             IHttpContextAccessor _accessor,
-            IPaymentGateway _gateway,
             ICheckoutOperationRepository _checkoutLedger) :
         IRequestHandler<VerifyPaymentCommand, ServiceResult<PaymentVerifyResponseDto>>
     {
@@ -243,53 +216,9 @@ namespace Application.Handler.CommandHandler
             if (order.Status != OrderStatus.Pending)
                 return ServiceResult<PaymentVerifyResponseDto>.Failed("این سفارش در وضعیت قابل پرداخت نیست.");
 
-            var isOkStatus = string.Equals(request.Status, "OK", StringComparison.OrdinalIgnoreCase);
-            if (!isOkStatus)
-            {
-                payment.MarkAsFailed(request.Authority, userId.Value);
-                await _paymentRepo.SaveChangesAsync(cancellationToken);
-
-                return ServiceResult<PaymentVerifyResponseDto>.Ok(new PaymentVerifyResponseDto
-                {
-                    IsSuccess = false,
-                    OrderId = order.Id,
-                    TransactionId = request.Authority,
-                    Amount = payment.Amount,
-                    ErrorMessage = "پرداخت لغو شد یا در درگاه ناموفق بود."
-                });
-            }
-
-            var verifyResult = await _gateway.VerifyPaymentAsync(request.Authority, payment.Amount);
-            if (!verifyResult.IsSuccess)
-            {
-                payment.MarkAsFailed(request.Authority, userId.Value);
-                await _paymentRepo.SaveChangesAsync(cancellationToken);
-
-                return ServiceResult<PaymentVerifyResponseDto>.Ok(new PaymentVerifyResponseDto
-                {
-                    IsSuccess = false,
-                    OrderId = order.Id,
-                    TransactionId = request.Authority,
-                    Amount = payment.Amount,
-                    ErrorMessage = verifyResult.ErrorMessage ?? "تأیید پرداخت از درگاه انجام نشد."
-                });
-            }
-
-            payment.MarkAsPaid(verifyResult.RefId, userId.Value);
-            order.Confirm(userId.Value);
-            order.Pay(userId.Value);
-            await _cartRepo.ClearCartAsync(userId.Value);
-
-            await _paymentRepo.SaveChangesAsync(cancellationToken);
-            await _orderRepo.SaveChangesAsync(cancellationToken);
-
-            return ServiceResult<PaymentVerifyResponseDto>.Ok(new PaymentVerifyResponseDto
-            {
-                IsSuccess = true,
-                OrderId = order.Id,
-                TransactionId = verifyResult.RefId,
-                Amount = payment.Amount
-            });
+            // Legacy pending records lack a trusted persisted provider/configuration identity.
+            // Preserve the record for reconciliation rather than guessing the current provider.
+            return ServiceResult<PaymentVerifyResponseDto>.Failed("payment_reconciliation_required");
         }
     }
 }

@@ -1,3 +1,4 @@
+using global::Application.Common.Interfaces;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
@@ -25,8 +26,9 @@ public static class ManagedPaymentEndpoints
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) { return null; }
     }
 
-    private static bool StartEnabled(IConfiguration cfg) =>
-        CustomerCheckoutApprovalEndpoints.CommitEnabled(cfg) && cfg.GetValue<bool>("AgentInterface:ManagedPaymentStartEnabled");
+    private static bool StartEnabled(IConfiguration cfg, PaymentProviderResolver providers, ManagedZarinpalSettings settings) =>
+        CustomerCheckoutApprovalEndpoints.CommitEnabled(cfg) && cfg.GetValue<bool>("AgentInterface:ManagedPaymentStartEnabled") &&
+        providers.ResolveForNew(settings.Identity.MethodCode, PaymentEnvironment.Test, managed: true)?.Configuration.ProviderCode == "Zarinpal";
 
     public static void Map(WebApplication app)
     {
@@ -75,7 +77,7 @@ public static class ManagedPaymentEndpoints
         {
             v.OperationId, v.QuoteRevision, v.OrderId, v.OrderState, v.PaymentState,
             amountToman = v.AmountToman.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture),
-            v.AmountRial, canStart = v.CanStart && StartEnabled(cfg), v.CanVerify, v.ReservationExpiresUnix, v.AttemptId,
+            v.AmountRial, canStart = v.CanStart && StartEnabled(cfg, ctx.RequestServices.GetRequiredService<PaymentProviderResolver>(), settings), v.CanVerify, v.ReservationExpiresUnix, v.AttemptId,
             profile = settings.Profile
         });
     }
@@ -107,7 +109,7 @@ public static class ManagedPaymentEndpoints
             expires <= now || expires > now + 60) return Error("forbidden");
         var expected = Sign(cfg["CustomerCheckout:PaymentSecret"]!, authorization[7..], id, revision, action, expires, CustomerOAuth.Resource(cfg));
         if (!CryptographicOperations.FixedTimeEquals(Convert.FromHexString(signature), Convert.FromHexString(expected))) return Error("forbidden");
-        if (action == "start" && !StartEnabled(cfg)) return Error("forbidden");
+        if (action == "start" && !StartEnabled(cfg, ctx.RequestServices.GetRequiredService<PaymentProviderResolver>(), settings)) return Error("forbidden");
 
         HumanPaymentResult result;
         try

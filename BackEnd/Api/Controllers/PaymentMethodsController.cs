@@ -23,6 +23,7 @@ namespace WebApi.Controllers
         [HttpGet]
         public async Task<ActionResult<ListDto<PaymentMethodDto>>> GetAll([FromQuery] GetAllPaymentMethodsQuery query)
         {
+            query.AvailableForCheckout = !User.IsInRole("Admin") && !User.IsInRole("SuperAdmin");
             var result = await _mediator.Send(query);
             if (result.IsUnauthorized)
                 return Unauthorized(result);
