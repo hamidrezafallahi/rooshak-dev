@@ -1,3 +1,4 @@
+using Application.Common.Interfaces;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -14,6 +15,19 @@ namespace Application.Capabilities.Customer;
 // are accepted from an MCP client. The adapter/orchestrator must use fresh DI scopes.
 public sealed record ManagedGatewayIdentity(string MerchantHash, string MethodCode)
 {
+    // Null on historic sandbox records; preserve their original merchant hash.
+    public PaymentProviderIdentity? ProviderIdentity { get; init; }
+
+    public static ManagedGatewayIdentity CreateBound(PaymentProviderIdentity identity)
+    {
+        if (identity.ConfigurationId == Guid.Empty || identity.ConfigurationVersion <= 0 ||
+            string.IsNullOrWhiteSpace(identity.ProviderCode) || string.IsNullOrWhiteSpace(identity.MerchantIdentity) ||
+            string.IsNullOrWhiteSpace(identity.MethodCode) || identity.MethodCode.Length > 50 ||
+            !Enum.IsDefined(identity.Environment)) throw new ArgumentException("Invalid provider identity.");
+        var digest = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(identity))).ToLowerInvariant();
+        return new(digest, identity.MethodCode) { ProviderIdentity = identity };
+    }
+
     public static ManagedGatewayIdentity Create(string profile, Guid merchant, string methodCode)
     {
         if (profile is not ("sandbox" or "production") || merchant == Guid.Empty ||

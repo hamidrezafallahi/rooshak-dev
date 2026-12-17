@@ -161,7 +161,7 @@ public sealed class CustomerCartTests
 
         // Checkout preview runs against the same actual PostgreSQL cart snapshot, with no writes.
         CustomerCheckoutHandler Checkout(AppDbContext db) => new(Handler(db), new CustomerCartTransaction(db),
-            new UserRepository(db), new UserAddressRepository(db), new ShippingMethodRepository(db), new PaymentMethodRepository(db));
+            new UserRepository(db), new UserAddressRepository(db), new ShippingMethodRepository(db), new PaymentMethodRepository(db), PaymentProviderResolverTests.FixtureResolver());
         async Task<CheckoutQuoteResult> Quote(string revision, int address, int shipping, int payment, string? code = null, int? actor = null)
         {
             await using var db = new AppDbContext(options);

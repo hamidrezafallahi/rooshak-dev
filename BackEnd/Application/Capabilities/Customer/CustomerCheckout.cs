@@ -1,3 +1,4 @@
+using Application.Common.Interfaces;
 using System.Security.Cryptography;
 using System.Text.Json;
 using MediatR;
@@ -24,14 +25,17 @@ public sealed record ListCheckoutPaymentMethods(int CustomerId, int AfterId = 0,
 // Read-only quote; its digest is a stale-state detector, NOT an approval, bearer credential or order authorization.
 public sealed class CustomerCheckoutHandler(CustomerCartHandler cart, ICustomerCartTransaction transaction,
     IUserRepository users, IUserAddressRepository addresses, IShippingMethodRepository shipping,
-    IPaymentMethodRepository payments) :
+    IPaymentMethodRepository payments, PaymentProviderResolver providerResolver) :
     IRequestHandler<PreviewMyCheckout, CheckoutQuoteResult>, IRequestHandler<ListCheckoutPaymentMethods, CheckoutPaymentMethods>
 {
     private static CheckoutQuoteResult Fail(string error) => new(error, null);
     private Task<bool> Active(int id, CancellationToken ct) =>
         users.Query(u => u.Id == id && u.RoleId == 6 && u.IsActive && !u.IsDeleted).AnyAsync(ct);
-    private IQueryable<PaymentMethod> AvailablePayments() =>
-        payments.Query(p => !p.IsDeleted && p.IsActive).AsNoTracking();
+    private IQueryable<PaymentMethod> AvailablePayments(bool managed)
+    {
+        var available = providerResolver.AvailableMethodCodes(PaymentEnvironment.Live, managed);
+        return payments.Query(p => !p.IsDeleted && p.IsActive && p.IsOnline && available.Contains(p.Code)).AsNoTracking();
+    }
 
     public Task<CheckoutPaymentMethods> Handle(ListCheckoutPaymentMethods r, CancellationToken ct)
     {
@@ -40,7 +44,7 @@ public sealed class CustomerCheckoutHandler(CustomerCartHandler cart, ICustomerC
         return transaction.ReadAsync<CheckoutPaymentMethods>(async token =>
         {
             if (r.CustomerId <= 0 || !await Active(r.CustomerId, token)) return new("forbidden", [], null);
-            var rows = await AvailablePayments().Where(p => p.Id > r.AfterId).OrderBy(p => p.Id)
+            var rows = await AvailablePayments(true).Where(p => p.Id > r.AfterId).OrderBy(p => p.Id)
                 .Select(p => new CheckoutPaymentMethod(p.Id, p.Title, p.IsOnline)).Take(r.Limit + 1).ToListAsync(token);
             var more = rows.Count > r.Limit;
             if (more) rows.RemoveAt(r.Limit);
@@ -78,7 +82,7 @@ public sealed class CustomerCheckoutHandler(CustomerCartHandler cart, ICustomerC
             var method = await shipping.Query(s => s.Id == r.ShippingMethodId && s.IsActive && !s.IsDeleted && s.Price >= 0)
                 .AsNoTracking().Select(s => new { s.Id, s.Title, s.Price, s.EstimatedDeliveryTime, s.UpdatedAt }).SingleOrDefaultAsync(token);
             if (method == null) return Fail("shipping_unavailable");
-            var payment = await AvailablePayments().Where(p => p.Id == r.PaymentMethodId)
+            var payment = await AvailablePayments(!deriveRevision).Where(p => p.Id == r.PaymentMethodId)
                 .Select(p => new { p.Id, p.Title, p.IsOnline, p.Code, p.UpdatedAt }).SingleOrDefaultAsync(token);
             if (payment == null) return Fail("payment_unavailable");
 
@@ -93,10 +97,13 @@ public sealed class CustomerCheckoutHandler(CustomerCartHandler cart, ICustomerC
             const decimal maxStoredAmount = 9999999999999999.99m;
             if (subtotal > maxStoredAmount || final > maxStoredAmount) return Fail("amount_out_of_range");
 
+            var binding = providerResolver.ResolveForNew(payment.Code, PaymentEnvironment.Live, final, !deriveRevision);
+            if (binding == null) return Fail("payment_unavailable");
+
             var digest = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
             {
                 version = "rooshak-checkout-quote-v1", actor = r.CustomerId, cart = view.Revision,
-                address, shipping = method, payment, couponId = current.CouponId,
+                address, shipping = method, payment, provider = binding.Configuration.Identity, couponId = current.CouponId,
                 subtotal, productDiscount, couponDiscount, shippingCost, final, currency = "toman"
             }))).ToLowerInvariant();
             return new CheckoutQuoteResult(null, new(digest, view.Revision, address.Id, method.Id, method.Title, payment.Id,
